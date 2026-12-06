@@ -15,6 +15,7 @@ const { loadSettings, saveSetting } = require('./settings');
 const { isVoiceKey } = require('../shared/voice-keys');
 const { resolveDataDir } = require('./datadir');
 const { Updater } = require('./updater');
+const { quitGate } = require('./quit');
 const UpdatePolicy = require('../shared/update-policy');
 const I18N = require('../shared/i18n');
 
@@ -477,7 +478,13 @@ function shutdown() {
   crash.log('info', 'quit');
   crash.cleanExit();
 }
-app.on('before-quit', shutdown);
+app.on('before-quit', quitGate({
+  shutdown,
+  whenClosed: (ms) => model.whenClosed(ms),
+  quit: () => app.quit(),
+  hide: () => { for (const w of BrowserWindow.getAllWindows()) w.hide(); },
+  log: (level, msg) => crash.log(level, msg),
+}));
 app.on('window-all-closed', () => app.quit());
 
 function debounce(fn, ms) {

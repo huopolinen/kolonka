@@ -52,6 +52,7 @@ class Session extends EventEmitter {
     this._scrollback = opts.scrollback || 10000;
     this._pty = opts.pty || null; // tests pass a fake node-pty
     this._killed = false;
+    this._closed = null; // settles when the pty has closed for good; null while no process was started
     this.output = new OutputLog();
   }
 
@@ -119,9 +120,15 @@ class Session extends EventEmitter {
     });
     this.pid = this.proc.pid;
     this.startedAt = Date.now();
+    // node-pty reports the exit only once the shell is gone and its pipes are shut (about a second after
+    // kill on Windows). Until then its native threads and the conout worker are still running, and an
+    // Electron process that exits under them can die with a C++ exception (0xE06D7363): see closed().
+    let closed;
+    this._closed = new Promise((resolve) => { closed = resolve; });
     // after kill() the old pty may still deliver data or its exit; that must not reach anyone
     this.proc.onData((data) => { if (!this._killed) this._onData(data); });
     this.proc.onExit(({ exitCode }) => {
+      closed();
       if (this._killed) return;
       this.exited = true;
       this.exitCode = exitCode;
@@ -167,6 +174,17 @@ class Session extends EventEmitter {
     try { this.term.dispose(); } catch { /* ignore */ }
     this.emit('killed');
     this.removeAllListeners();
+  }
+
+  // Resolves with true once the pty has closed for good (its exit delivered), or with false after ms
+  // (no ms: no time limit). A tab that never started a process (deferred) has nothing to wait for.
+  closed(ms) {
+    if (!this._closed) return Promise.resolve(true);
+    const done = this._closed.then(() => true);
+    if (ms == null) return done;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+    return Promise.race([done, late]).finally(() => clearTimeout(timer));
   }
 
   // Wait until the headless terminal has parsed everything received so far.

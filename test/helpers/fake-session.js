@@ -39,6 +39,7 @@ class FakeSession extends EventEmitter {
     this.screen = '';
     this.written = [];
     this.killed = false;
+    this._closedP = new Promise((r) => { this._closedResolve = r; }); // settled by emitClosed()
     this.failStart = FakeSession.failNextStart;
     FakeSession.failNextStart = false;
   }
@@ -59,6 +60,13 @@ class FakeSession extends EventEmitter {
     this.emit('data', data, this.seq);
   }
   emitExit(code) { this.exited = true; this.exitCode = code; this.emit('exit', code); }
+  // the pty has closed for good (node-pty's exit after kill); closed(ms) mirrors Session.closed
+  emitClosed() { this._closedResolve(); }
+  closed(ms) {
+    const done = this._closedP.then(() => true);
+    if (ms == null) return done;
+    return Promise.race([done, new Promise((r) => setTimeout(() => r(false), ms))]);
+  }
 
   outputSince(seq) { return this.output.since(seq); }
   async text() { return this.screen; }

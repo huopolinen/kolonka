@@ -10,6 +10,7 @@
 ### Fixed
 
 - **Copy and paste:** Shift+Insert and Ctrl+Insert, Ctrl+Shift+V, and Cmd+C / Cmd+V from a Mac keyboard work too. A paste that fails or finds no text now says so instead of doing nothing; an image in the clipboard points to Alt+V for Claude Code. If Ctrl+V does nothing for you on the Russian layout, you are on 0.1.0: it read the letter, not the key, and cannot update itself — install the latest release once.
+- **Quitting no longer crashes now and then on Windows.** Kolonka now waits about a second for the shells to close before it exits. Exiting while they were still closing could end the process with an error (code 0xE06D7363) instead of a clean quit.
 
 ## 0.2.0
 
