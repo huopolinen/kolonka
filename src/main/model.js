@@ -58,6 +58,7 @@ class Model extends EventEmitter {
     this.shells = shells;
     this.workspaces = [];          // [{id, name, collapsed, sessionIds: []}]
     this.sessions = new Map();     // id -> Session
+    this._closing = new Set();     // killed sessions whose pty has not closed yet (see whenClosed)
     this.activeId = null;
     this.counters = { w: 0, s: 0 };
     this.lastSize = { cols: 120, rows: 32 };
@@ -404,6 +405,7 @@ class Model extends EventEmitter {
   // voice: hold-to-talk in this tab; not given = settings.json → dictation.newTabs.
   // fromRemote / remoteRoot / nameFromServer: set by a remote open (not taken from the HTTP API).
   createSession({ workspace, name, cwd, shell, command, select = true, after, rerun, ssh, voice } = {}, internal = {}) {
+    this._refuseWhileQuitting();
     if (voice !== undefined && voice !== null && typeof voice !== 'boolean') throw new ApiError(400, 'voice must be true or false');
     if (typeof voice !== 'boolean') voice = this.newTabVoice();
     if (ssh !== undefined && ssh !== null) {
@@ -497,7 +499,7 @@ class Model extends EventEmitter {
     const s = this.resolveSession(t);
     const order = this.orderedSessionIds();
     const idx = order.indexOf(s.id);
-    s.kill();
+    this._kill(s);
     this.sessions.delete(s.id);
     const ws = this.ws(s.workspaceId);
     if (ws) ws.sessionIds = ws.sessionIds.filter((id) => id !== s.id);
@@ -514,11 +516,12 @@ class Model extends EventEmitter {
   }
 
   restartSession(t) {
+    this._refuseWhileQuitting();
     const s = this.resolveSession(t);
     const ws = this.ws(s.workspaceId);
     const index = ws.sessionIds.indexOf(s.id);
     const { id, name, cwd, shellKey, command, ssh, rerun, fromRemote, remoteRoot, nameFromServer, voice } = s;
-    s.kill();
+    this._kill(s);
     this.sessions.delete(id);
     ws.sessionIds.splice(index, 1);
     this.emit('closed', id);
@@ -808,7 +811,26 @@ class Model extends EventEmitter {
   shutdown() {
     this.saveNow();
     this._shutDown = true;
-    for (const s of this.sessions.values()) s.kill();
+    for (const s of this.sessions.values()) this._kill(s);
+  }
+
+  // After shutdown Kolonka is quitting: a shell started now would not be killed and would keep the
+  // process from closing cleanly
+  _refuseWhileQuitting() {
+    if (this._shutDown) throw new ApiError(503, 'Kolonka is quitting');
+  }
+
+  _kill(s) {
+    s.kill();
+    if (typeof s.closed !== 'function') return;
+    this._closing.add(s);
+    s.closed().then(() => this._closing.delete(s));
+  }
+
+  // Resolves with true once every shell killed so far has closed for good, or with false after ms. Quit
+  // waits for this: an Electron process that exits while node-pty is still closing a shell can crash.
+  whenClosed(ms) {
+    return Promise.all([...this._closing].map((s) => s.closed(ms))).then((r) => r.every(Boolean));
   }
 }
 

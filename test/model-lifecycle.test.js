@@ -317,3 +317,29 @@ test('shutdown: the saved tabs stay as they were, even when the killed shells cl
   await tick(700); // past the closeOnExit delay and the save debounce
   assert.deepEqual(names(), [['keep-a', false], ['keep-b', true]], 'the tabs (and rerun) come back on the next start');
 });
+
+test('whenClosed: quit waits for the shells killed by shutdown and by an earlier close', async (t) => {
+  const { model, dir } = makeModel(t);
+  const a = model.createSession({ cwd: dir, name: 'a' });
+  const b = model.createSession({ cwd: dir, name: 'b' });
+  const c = model.createSession({ cwd: dir, name: 'c' });
+  model.closeSession(c.id); // closed just before the quit: its pty may still be closing
+  model.shutdown();
+  assert.ok(a.killed && b.killed && c.killed);
+  assert.equal(await model.whenClosed(30), false, 'nothing has closed yet');
+  a.emitClosed(); b.emitClosed();
+  assert.equal(await model.whenClosed(30), false, 'the closed tab is still closing');
+  c.emitClosed();
+  assert.equal(await model.whenClosed(30), true);
+  assert.equal(model._closing.size, 0, 'closed sessions are not kept');
+});
+
+test('after shutdown no new shell starts: a new tab or a restart is refused while Kolonka quits', (t) => {
+  const { model, dir } = makeModel(t);
+  const a = model.createSession({ cwd: dir, name: 'a' });
+  model.shutdown();
+  const quitting = (e) => e instanceof ApiError && e.code === 503;
+  assert.throws(() => model.createSession({ cwd: dir, name: 'late' }), quitting);
+  assert.throws(() => model.restartSession(a.id), quitting);
+  assert.equal(model.sessions.size, 1);
+});
