@@ -184,3 +184,31 @@ test('a microphone whose track has ended is opened again', async () => {
   assert.equal(calls.getUserMedia, 2);
   assert.equal(D.state, 'listening');
 });
+
+test('a tab with voice input turned off gets the key as usual', async () => {
+  const { D, clock, written } = load();
+  const off = { id: 's2', voice: false, write: (d) => written.push(d), paste: (d) => written.push(['paste', d]) };
+  const ev = (type) => ({ type, code: 'Space', key: ' ', repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+  assert.equal(D.handleKey(ev('keydown'), off), false, 'the program in the tab gets Space (its own voice mode, a space)');
+  await clock.advance(1000);
+  assert.equal(D.handleKey(ev('keyup'), off), false);
+  assert.equal(D.state, 'idle', 'nothing started listening');
+  assert.deepEqual(written, []);
+});
+
+test('a press that started in a voice tab still ends there after the tab is switched off', async () => {
+  const { D, key, clock } = load();
+  assert.equal(key('keydown', 'Space'), true);
+  await clock.advance(100);
+  const off = { id: 's1', voice: false, write() {}, paste() {} };
+  assert.equal(D.handleKey({ type: 'keyup', code: 'Space', key: ' ', repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }, off), true);
+  assert.equal(D.state, 'idle');
+});
+
+test('setKey switches the hold-to-talk key at once', async () => {
+  const { D, key } = load();
+  D.setKey('F8');
+  assert.equal(D.key, 'F8');
+  assert.equal(key('keydown', 'Space'), false, 'Space is a plain key now');
+  assert.equal(key('keydown', 'F8'), true);
+});

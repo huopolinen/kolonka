@@ -26,6 +26,7 @@ class Session extends EventEmitter {
     this.fromRemote = !!opts.fromRemote; // opened by a server (OSC 7711 open)
     this.remoteRoot = opts.remoteRoot || null; // the tab whose request opened it (limits are counted there)
     this.nameFromServer = !!opts.nameFromServer;
+    this.voice = opts.voice !== false;    // hold-to-talk voice input in this tab (the window checks it)
     this._deferred = !!opts.deferred;    // not started yet: shown as "not connected", Enter starts it
     this.deferred = false;
     // A secret of this run of the tab, in its environment as KOLONKA_TOKEN (not LC_*: servers forward
@@ -232,6 +233,7 @@ class Session extends EventEmitter {
       command: this.command,
       remote: this.ssh ? { host: this.ssh.destination, cmd: this.ssh.cmd } : null,
       rerun: this.rerun,
+      voice: this.voice,
       deferred: this.deferred,
       seq: this.seq,
       cols: this.cols,

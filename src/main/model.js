@@ -95,7 +95,7 @@ class Model extends EventEmitter {
             cwd: dirOk(s.cwd) ? s.cwd : homeDir, shellKey: s.shell,
             command, runCommand: !!command && (rerun || rerunAll), ssh, rerun,
             deferred: !!ssh && !(rerun || rerunAll),
-            fromRemote: s.fromRemote === true, nameFromServer: s.nameFromServer === true,
+            fromRemote: s.fromRemote === true, nameFromServer: s.nameFromServer === true, voice: s.voice !== false,
             remoteRoot: typeof s.remoteRoot === 'string' && /^s\d+$/.test(s.remoteRoot) ? s.remoteRoot : null,
           });
         }
@@ -171,7 +171,8 @@ class Model extends EventEmitter {
             s.rerun ? { rerun: true } : {},
             s.fromRemote ? { fromRemote: true } : {},
             s.remoteRoot ? { remoteRoot: s.remoteRoot } : {},
-            s.nameFromServer ? { nameFromServer: true } : {})),
+            s.nameFromServer ? { nameFromServer: true } : {},
+            s.voice === false ? { voice: false } : {})),
       })),
     };
   }
@@ -315,7 +316,7 @@ class Model extends EventEmitter {
   // ssh: { destination, options, cmd, exe } makes the tab an ssh connection: ssh.exe is started
   // directly (no shell in between) with a command line Kolonka quotes itself, and nothing is typed.
   // exe: the ssh.exe of the tab that asked, if it is one Kolonka may start; otherwise the usual one.
-  _spawn({ id, name, workspaceId, cwd, shellKey, command, runCommand = true, index, ssh, rerun, deferred, fromRemote, remoteRoot, nameFromServer }) {
+  _spawn({ id, name, workspaceId, cwd, shellKey, command, runCommand = true, index, ssh, rerun, deferred, fromRemote, remoteRoot, nameFromServer, voice = true }) {
     let key; let shell;
     if (ssh) {
       key = 'ssh';
@@ -335,7 +336,7 @@ class Model extends EventEmitter {
     const s = new this.Session({
       id, name, workspaceId, cwd, shellKey: key, command, runCommand: ssh ? false : runCommand,
       ssh: ssh || null, rerun: !!rerun, deferred: !!deferred,
-      fromRemote: !!fromRemote, remoteRoot: remoteRoot || null, nameFromServer: !!nameFromServer,
+      fromRemote: !!fromRemote, remoteRoot: remoteRoot || null, nameFromServer: !!nameFromServer, voice: voice !== false,
       shell, cols: this.lastSize.cols, rows: this.lastSize.rows,
       scrollback: this.settings.scrollback, env: this.extraEnv, pathPrepend: this.pathPrepend,
     });
@@ -400,8 +401,11 @@ class Model extends EventEmitter {
   }
 
   // rerun: run the command again when Kolonka starts. ssh: see _spawn (checked again here).
+  // voice: hold-to-talk in this tab; not given = settings.json → dictation.newTabs.
   // fromRemote / remoteRoot / nameFromServer: set by a remote open (not taken from the HTTP API).
-  createSession({ workspace, name, cwd, shell, command, select = true, after, rerun, ssh } = {}, internal = {}) {
+  createSession({ workspace, name, cwd, shell, command, select = true, after, rerun, ssh, voice } = {}, internal = {}) {
+    if (voice !== undefined && voice !== null && typeof voice !== 'boolean') throw new ApiError(400, 'voice must be true or false');
+    if (typeof voice !== 'boolean') voice = this.newTabVoice();
     if (ssh !== undefined && ssh !== null) {
       ssh = remote.normalizeSsh(ssh, this._isAllowedSshExe);
       if (!ssh) throw new ApiError(400, 'ssh: { destination, options, cmd } with a valid destination and only -p -l -i -J -4 -6');
@@ -426,13 +430,19 @@ class Model extends EventEmitter {
       // an ssh tab without a name is named after its host (the server usually sends a name)
       id, name: (name || '').trim().slice(0, 80) || (ssh ? ssh.destination.slice(ssh.destination.lastIndexOf('@') + 1).slice(0, 40) : this.autoName(ws, command)),
       workspaceId: ws.id, cwd: dir, shellKey: shell, command, index, ssh, rerun: rerun === true,
-      fromRemote: !!internal.fromRemote, remoteRoot: internal.remoteRoot, nameFromServer: !!internal.nameFromServer,
+      fromRemote: !!internal.fromRemote, remoteRoot: internal.remoteRoot, nameFromServer: !!internal.nameFromServer, voice,
     });
     ws.collapsed = false;
     if (select || !this.activeId) this.activeId = id;
     this.changed();
     this.event('session.created', { session: id, workspace: ws.id });
     return s;
+  }
+
+  // Voice input in a new tab: settings.json → dictation.newTabs (on unless set to false).
+  newTabVoice() {
+    const d = this.settings && this.settings.dictation;
+    return !(d && d.newTabs === false);
   }
 
   autoName(ws, command) {
@@ -443,10 +453,12 @@ class Model extends EventEmitter {
     return `shell ${i}`;
   }
 
-  updateSession(t, { name, status, workspace, index } = {}) {
+  updateSession(t, { name, status, workspace, index, voice } = {}) {
     const s = this.resolveSession(t);
+    if (voice !== undefined && typeof voice !== 'boolean') throw new ApiError(400, 'voice must be true or false');
     if (typeof name === 'string' && name.trim()) s.name = name.trim().slice(0, 80);
     if (status !== undefined) this._setStatus(s, status);
+    if (voice !== undefined) s.voice = voice;
     if (workspace !== undefined || Number.isInteger(index)) {
       const to = workspace !== undefined ? this.resolveWorkspace(workspace) : this.ws(s.workspaceId);
       const from = this.ws(s.workspaceId);
@@ -505,13 +517,13 @@ class Model extends EventEmitter {
     const s = this.resolveSession(t);
     const ws = this.ws(s.workspaceId);
     const index = ws.sessionIds.indexOf(s.id);
-    const { id, name, cwd, shellKey, command, ssh, rerun, fromRemote, remoteRoot, nameFromServer } = s;
+    const { id, name, cwd, shellKey, command, ssh, rerun, fromRemote, remoteRoot, nameFromServer, voice } = s;
     s.kill();
     this.sessions.delete(id);
     ws.sessionIds.splice(index, 1);
     this.emit('closed', id);
     // the session's own command (`kolonka new -- npm run dev`) is started again; an ssh tab reconnects
-    this._spawn({ id, name, workspaceId: ws.id, cwd: dirOk(cwd) ? cwd : homeDir, shellKey, command, index, ssh, rerun, fromRemote, remoteRoot, nameFromServer });
+    this._spawn({ id, name, workspaceId: ws.id, cwd: dirOk(cwd) ? cwd : homeDir, shellKey, command, index, ssh, rerun, fromRemote, remoteRoot, nameFromServer, voice });
     this.changed();
     this.event('session.restarted', { session: id });
     return this.sessions.get(id);
@@ -673,8 +685,9 @@ class Model extends EventEmitter {
     else ws = this.ws(s.workspaceId);
     // reconnect at startup only what you trust: a verified request to a host you allowed
     const rerun = trusted && msg.rerun !== false;
+    // voice input as in the tab that asked: a server's tabs are usually all ssh tabs of one kind
     const created = this.createSession({
-      workspace: ws ? ws.id : undefined, name: msg.name, select: msg.select, rerun,
+      workspace: ws ? ws.id : undefined, name: msg.name, select: msg.select, rerun, voice: s.voice !== false,
       ssh: { destination: target.destination, options: target.options, cmd: msg.cmd, exe: target.exe || undefined },
     }, { fromRemote: true, remoteRoot: root, nameFromServer: !!msg.name });
     this._log('info', `remote open from ${s.id}: ${created.id} → ${key}${verified ? '' : ' (unverified, allowed in the dialog)'}`);
