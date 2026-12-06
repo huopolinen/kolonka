@@ -20,6 +20,7 @@ class FakeSession extends EventEmitter {
     this.fromRemote = !!opts.fromRemote;
     this.remoteRoot = opts.remoteRoot || null;
     this.nameFromServer = !!opts.nameFromServer;
+    this.voice = opts.voice !== false;
     this.deferred = false;
     this.token = 'token-' + opts.id + '-' + Math.random().toString(36).slice(2);
     this.pid = FakeSession.nextPid++;
@@ -67,7 +68,7 @@ class FakeSession extends EventEmitter {
       id: this.id, name: this.name, workspace: this.workspaceId, cwd: this.cwd, shell: this.shellKey,
       status: this.status, unread: this.unread, exited: this.exited, exitCode: this.exitCode,
       command: this.command, seq: this.seq,
-      remote: this.ssh ? { host: this.ssh.destination, cmd: this.ssh.cmd } : null, rerun: this.rerun, deferred: this.deferred,
+      remote: this.ssh ? { host: this.ssh.destination, cmd: this.ssh.cmd } : null, rerun: this.rerun, voice: this.voice, deferred: this.deferred,
     };
   }
 }

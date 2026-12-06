@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Voice input per tab.** Turn it off in a tab (right-click the tab, or the command palette) and the hold key does its normal job there — for tabs with Claude Code's own voice mode on Space, while ssh tabs keep Kolonka's. A crossed-out microphone marks such a tab; the choice is saved with the tab. ⚙ → *Voice input* → *On in new tabs* sets the default (`dictation.newTabs`). Scripts: `kolonka voice on|off`, `kolonka new --voice off`, `"voice"` in `PATCH /api/sessions/:s`.
+- **Pick the voice input key in the window.** ⚙ → *Voice input* → *Key*, press Space, right Ctrl / Alt / Shift, the Menu key, Pause, Scroll Lock or an F-key. Saved to `settings.json` with your comments kept, works without a restart.
+
+### Fixed
+
+- **Copy and paste:** Shift+Insert and Ctrl+Insert, Ctrl+Shift+V, and Cmd+C / Cmd+V from a Mac keyboard work too. A paste that fails or finds no text now says so instead of doing nothing; an image in the clipboard points to Alt+V for Claude Code. If Ctrl+V does nothing for you on the Russian layout, you are on 0.1.0: it read the letter, not the key, and cannot update itself — install the latest release once.
+
 ## 0.2.0
 
 0.1.0 doesn't update itself — install 0.2.0 once manually; from 0.2.0 on updates arrive automatically. Your tabs, settings and voice files stay.

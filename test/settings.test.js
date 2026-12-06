@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { DEFAULT_SETTINGS, TEMPLATE, TEMPLATE_AUTO, stripJsonc, parseSettings, normalize, loadSettings } = require('../src/main/settings');
+const { DEFAULT_SETTINGS, TEMPLATE, TEMPLATE_AUTO, stripJsonc, parseSettings, normalize, loadSettings, setJsoncValue, saveSetting } = require('../src/main/settings');
 
 function tmpFile(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kolonka-settings-'));
@@ -151,4 +151,60 @@ test('migration: an edited dump or one with comments is left alone', (t) => {
   const file = tmpFile(t);
   fs.writeFileSync(file, edited);
   assert.match(loadSettings(file).log.join('\n'), /left as it is/, 'a line in the log');
+});
+
+// ---------- options picked in the window, written into settings.json in place ----------
+test('setJsoncValue adds dictation to the template and keeps its comments', () => {
+  const out = setJsoncValue(TEMPLATE, ['dictation', 'key'], 'F8');
+  assert.deepEqual(parseSettings(out), { dictation: { key: 'F8' } });
+  for (const line of TEMPLATE.split('\n').filter((l) => l.trim().startsWith('//'))) assert.ok(out.includes(line), 'comment kept: ' + line);
+});
+
+test('setJsoncValue replaces the value and leaves the rest of the file as it was', () => {
+  const src = `{
+  // my font
+  "fontSize": 16,
+  "dictation": {
+    "key": "Space", // hold to talk
+    "language": "ru",
+  },
+}
+`;
+  const out = setJsoncValue(src, ['dictation', 'key'], 'ControlRight');
+  assert.equal(out, src.replace('"key": "Space"', '"key": "ControlRight"'));
+  assert.equal(parseSettings(out).dictation.language, 'ru');
+});
+
+test('setJsoncValue adds a missing option after the last one, with or without a trailing comma', () => {
+  const a = setJsoncValue('{\n  "dictation": {\n    "language": "ru"\n  }\n}\n', ['dictation', 'newTabs'], false);
+  assert.deepEqual(parseSettings(a).dictation, { language: 'ru', newTabs: false });
+  const b = setJsoncValue('{\n  "dictation": { "language": "ru", },\n}', ['dictation', 'key'], 'F9');
+  assert.deepEqual(parseSettings(b).dictation, { language: 'ru', key: 'F9' });
+  const c = setJsoncValue('{ "fontSize": 15 }', ['dictation', 'key'], 'F9');
+  assert.deepEqual(parseSettings(c), { fontSize: 15, dictation: { key: 'F9' } });
+});
+
+test('setJsoncValue ignores look-alikes in comments and strings', () => {
+  const src = '{\n  // "dictation": { "key": "Space" },\n  "startDir": "C:/dictation/key",\n}\n';
+  const out = setJsoncValue(src, ['dictation', 'key'], 'F2');
+  assert.deepEqual(parseSettings(out), { startDir: 'C:/dictation/key', dictation: { key: 'F2' } });
+  assert.ok(out.includes('// "dictation": { "key": "Space" },'));
+});
+
+test('setJsoncValue on an empty file writes a small object', () => {
+  assert.deepEqual(parseSettings(setJsoncValue('', ['dictation', 'key'], 'F2')), { dictation: { key: 'F2' } });
+  assert.deepEqual(parseSettings(setJsoncValue('// only a comment\n', ['dictation', 'key'], 'F2')), { dictation: { key: 'F2' } });
+});
+
+test('saveSetting writes the file, creates it from the template, and never touches a broken one', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kolonka-set-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  saveSetting(file, ['dictation', 'newTabs'], false);
+  assert.equal(parseSettings(fs.readFileSync(file, 'utf8')).dictation.newTabs, false);
+  saveSetting(file, ['dictation', 'newTabs'], true);
+  assert.equal(parseSettings(fs.readFileSync(file, 'utf8')).dictation.newTabs, true);
+  fs.writeFileSync(file, '{ "fontSize": ');
+  assert.throws(() => saveSetting(file, ['dictation', 'key'], 'F2'));
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ "fontSize": ', 'a broken file is left as it is');
 });

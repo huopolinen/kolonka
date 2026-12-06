@@ -191,3 +191,33 @@ test('type into an exited session is 409', (t) => {
   s.exited = true;
   assert.throws(() => model.type(s.id, 'x'), apiError(409));
 });
+
+// ---------- voice input per tab ----------
+test('a new tab gets voice input from dictation.newTabs; the API can set it per tab', (t) => {
+  const { model, dir } = makeModel(t);
+  const a = model.createSession({ cwd: dir });
+  assert.equal(a.info().voice, true, 'on by default');
+  model.settings.dictation = { newTabs: false };
+  assert.equal(model.createSession({ cwd: dir }).voice, false, 'the default for new tabs');
+  assert.equal(model.createSession({ cwd: dir, voice: true }).voice, true, 'asked for explicitly');
+  assert.throws(() => model.createSession({ cwd: dir, voice: 'off' }), apiError(400));
+  model.updateSession(a.id, { voice: false });
+  assert.equal(model.sessions.get(a.id).voice, false);
+  assert.throws(() => model.updateSession(a.id, { voice: 1 }), apiError(400));
+  assert.equal(model.sessions.get(a.id).voice, false, 'a bad value changes nothing');
+});
+
+test('voice off is saved with the tab, survives a restart of Kolonka and of the tab', (t) => {
+  const { model, dir } = makeModel(t);
+  const a = model.createSession({ cwd: dir, name: 'claude' });
+  const b = model.createSession({ cwd: dir, name: 'server' });
+  model.updateSession(a.id, { voice: false });
+  model.restartSession(a.id);
+  assert.equal(model.sessions.get(a.id).voice, false, 'restart keeps it');
+  model.saveNow();
+  const again = new Model({ dataDir: dir, settings: { defaultShell: 'cmd' }, shells: SHELLS, Session: FakeSession });
+  t.after(() => clearTimeout(again._saveTimer));
+  again.load();
+  assert.equal(again.sessions.get(a.id).voice, false);
+  assert.equal(again.sessions.get(b.id).voice, true);
+});

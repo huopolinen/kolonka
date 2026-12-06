@@ -63,3 +63,23 @@ test('a plain number from an older version applies only if settings.json keeps t
   assert.equal(UiLogic.storedSize(memoryStorage({ fontSize: '17' }), 'fontSize', 20, 14), null);
   assert.equal(UiLogic.storedSize(memoryStorage({ fontSize: 'garbage' }), 'fontSize', 14, 14), null);
 });
+
+test('Shift+Insert pastes and Ctrl+Insert copies a selection, like Windows terminals', () => {
+  const ins = (over) => key(Object.assign({ key: 'Insert', code: 'Insert', keyCode: 45 }, over));
+  assert.equal(UiLogic.clipboardAction(ins({ shiftKey: true }), false), 'paste');
+  assert.equal(UiLogic.clipboardAction(ins({ ctrlKey: true }), true), 'copy');
+  assert.equal(UiLogic.clipboardAction(ins({ ctrlKey: true }), false), null, 'without a selection the key goes to the program');
+  assert.equal(UiLogic.clipboardAction(ins({}), false), null, 'plain Insert is the program\'s');
+});
+
+test('Cmd+C / Cmd+V from a Mac keyboard (metaKey) copy and paste, on any layout', () => {
+  assert.equal(UiLogic.clipboardAction(key({ key: 'v', code: 'KeyV', keyCode: 86, metaKey: true }), false), 'paste');
+  assert.equal(UiLogic.clipboardAction(key({ key: 'м', code: 'KeyV', keyCode: 86, metaKey: true }), false), 'paste');
+  assert.equal(UiLogic.clipboardAction(key({ key: 'c', code: 'KeyC', keyCode: 67, metaKey: true }), true), 'copy');
+  assert.equal(UiLogic.clipboardAction(key({ key: 'c', code: 'KeyC', keyCode: 67, metaKey: true }), false), null);
+});
+
+test('Ctrl+Shift+V pastes on the Latin and the Russian layout', () => {
+  assert.equal(UiLogic.clipboardAction(key({ key: 'V', code: 'KeyV', keyCode: 86, ctrlKey: true, shiftKey: true }), false), 'paste');
+  assert.equal(UiLogic.clipboardAction(key({ key: 'М', code: 'KeyV', keyCode: 86, ctrlKey: true, shiftKey: true }), false), 'paste');
+});

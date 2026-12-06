@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, WebglAddon, SearchAddon, WebLinksAddon, Unicode11Addon, ICONS, I18N, Dictation, UiLogic, UpdateBar */
+/* global Terminal, FitAddon, WebglAddon, SearchAddon, WebLinksAddon, Unicode11Addon, ICONS, I18N, Dictation, UiLogic, UpdateBar, VoiceKeys */
 
 const api = window.kolonka;
 const $ = (s, r = document) => r.querySelector(s);
@@ -268,6 +268,7 @@ function render() {
       row.innerHTML = `
         ${glyphHtml(s)}
         <div class="sess-text"><div class="sess-name">${esc(s.name)}</div><div class="sess-sub"><bdi>${esc(sub)}</bdi></div></div>
+        ${voiceOffHere(s) ? `<span class="sess-nomic" title="${esc(t('voice.offHereTip'))}">${ICONS.micOff}</span>` : ''}
         ${s.unread && s.id !== S.state.active ? '<span class="sess-unread"></span>' : (n <= 9 ? `<span class="sess-key">${n}</span>` : '')}
         <button class="sess-close" title="${esc(t('sess.closeTip'))}">${ICONS.close}</button>`;
       row.addEventListener('mousedown', (e) => {
@@ -304,6 +305,7 @@ function renderCrumbs() {
     <span class="crumb-name">${esc(s.name)}</span>
     <span class="chip cwd" title="${esc(s.cwd)}">${ICONS.folder}<span>${esc(shortPath(s.cwd))}</span></span>
     <span class="chip">${esc(s.remote ? 'ssh ' + s.remote.host : (S.shells[s.shell]?.label || s.shell))}</span>
+    ${voiceOffHere(s) ? `<span class="chip nomic" title="${esc(t('voice.offHereTip'))}">${ICONS.micOff}<span>${esc(t('voice.offHereChip'))}</span></span>` : ''}
     ${st}`;
   c.querySelector('.cwd').addEventListener('dblclick', () => api.cmd('open.path', { id: s.id }));
   document.title = `${s.name} — Kolonka`;
@@ -472,20 +474,40 @@ function toggleSidebar() {
 async function copySelection(id) {
   const x = terms.get(id);
   if (!x || !x.term.hasSelection()) return false;
-  await api.cmd('clipboard.write', { text: x.term.getSelection().replace(/[ \t]+$/gm, '') });
+  const r = await api.cmd('clipboard.write', { text: x.term.getSelection().replace(/[ \t]+$/gm, '') });
+  if (r !== true) { clipboardFailed('copy', r); return false; }
   return true;
 }
 async function paste(id) {
   const x = terms.get(id);
   if (!x) return;
   const text = await api.cmd('clipboard.read');
-  if (typeof text === 'string' && text) x.term.paste(text.replace(/\r?\n/g, '\r'));
+  if (typeof text !== 'string') return clipboardFailed('paste', text);
+  if (text) { x.term.paste(text.replace(/\r?\n/g, '\r')); return; }
+  // nothing to paste as text: say why instead of doing nothing
+  const image = await api.cmd('clipboard.hasImage');
+  toastHint(image === true ? t('clip.image') : t('clip.empty'));
+}
+// The clipboard could not be read or written (another program holds it open): shown and logged.
+function clipboardFailed(what, r) {
+  const why = r && r.error ? r.error : String(r);
+  api.log('warn', `clipboard ${what} failed: ${why}`);
+  showToast({ title: what === 'copy' ? t('clip.copyFailed') : t('clip.pasteFailed'), text: why });
 }
 
 // =============== keyboard ===============
+// Voice input is turned off in this tab (and is on in general, so the mark means something).
+function voiceOffHere(s) { return !!s && s.voice === false && Dictation.available; }
+function setTabVoice(id, on) {
+  api.cmd('session.update', { id, voice: on }).then((r) => { if (r && r.error) toastError(r.error); });
+}
+function voiceKeyName() { return VoiceKeys.voiceKeyLabel(Dictation.key, t); }
+
 function dictTarget(id) {
+  const s = findSession(id);
   return {
     id,
+    voice: !s || s.voice !== false,
     write: (d) => api.input(id, d),
     paste: (text) => { const x = terms.get(id); if (x && !x.exited) { x.term.paste(text); x.term.focus(); } },
   };
@@ -532,6 +554,7 @@ function handleGlobalKey(e) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (!$('#keypick').hidden) return; // picking the voice key: its own handler takes every key
   if (e.target.closest && e.target.closest('.xterm')) return; // already handled by xterm
   if (!$('#palette').hidden || !$('#menu').hidden) return;
   if (e.target.tagName === 'INPUT') return;
@@ -567,7 +590,7 @@ function runFind(dir) {
 // =============== palette ===============
 let palItems = [];
 let palSel = 0;
-function isOverlayOpen() { return !$('#palette').hidden || !$('#menu').hidden; }
+function isOverlayOpen() { return !$('#palette').hidden || !$('#menu').hidden || !$('#keypick').hidden; }
 function openPalette(prefill = '') {
   closeMenu();
   $('#palette').hidden = false;
@@ -627,8 +650,14 @@ function paletteSource() {
   items.push({ group: G, icon: ICONS.collapse, label: t('pal.toggleSidebar'), hint: 'Ctrl+Shift+B', run: toggleSidebar });
   items.push({ group: G, icon: ICONS.gear, label: t('pal.openSettings'), run: () => api.cmd('open.settings') });
   items.push({ group: G, icon: ICONS.open, label: t('pal.openData'), run: () => api.cmd('open.data') });
-  items.push({ group: G, icon: ICONS.mic, label: Dictation.enabled() ? t('pal.voiceOff') : t('pal.voiceOn'),
-    run: () => showToast({ title: Dictation.toggle() ? t('voice.onToast') : t('voice.offToast'), text: t('voice.hint') }) });
+  const vk = { key: voiceKeyName() };
+  items.push({ group: G, icon: ICONS.mic, label: Dictation.enabled() ? t('pal.voiceOff', vk) : t('pal.voiceOn', vk),
+    run: () => showToast({ title: Dictation.toggle() ? t('voice.onToast') : t('voice.offToast'), text: t('voice.hint', vk) }) });
+  if (cur && Dictation.available) {
+    items.push({ group: G, icon: cur.voice === false ? ICONS.mic : ICONS.micOff, label: cur.voice === false ? t('pal.voiceTabOn') : t('pal.voiceTabOff'), run: () => setTabVoice(cur.id, cur.voice === false) });
+  }
+  items.push({ group: G, icon: ICONS.mic, label: t('pal.voiceKey', vk), run: openKeyPick });
+  items.push({ group: G, icon: ICONS.mic, label: newTabVoice() ? t('pal.voiceNewTabsOff') : t('pal.voiceNewTabsOn'), run: () => setNewTabVoice(!newTabVoice()) });
   items.push({ group: G, icon: ICONS.bolt, label: t('pal.hooksInstall'), run: installHooks });
   items.push({ group: G, icon: ICONS.bolt, label: t('pal.hooksRemove'), run: () => installHooks(true) });
   if (S.api) items.push({ group: G, icon: ICONS.api, label: t('pal.copyApi'), hint: S.api.url, run: () => api.cmd('clipboard.write', { text: S.api.url }) });
@@ -723,9 +752,10 @@ function sessMenu(s, at) {
     for (const w of others) items.push({ icon: ICONS.folder, label: w.name, run: () => api.cmd('session.update', { id: s.id, workspace: w.id }) });
   }
   items.push('-',
-    { icon: ICONS.plus, label: t('menu.newNext'), run: () => newSession({ workspace: s.ws.id, cwd: s.cwd, shell: s.shell, after: s.id }) },
+    { icon: ICONS.plus, label: t('menu.newNext'), run: () => newSession({ workspace: s.ws.id, cwd: s.cwd, shell: s.shell, after: s.id, voice: s.voice !== false }) },
     { icon: ICONS.open, label: t('menu.openFolder'), run: () => api.cmd('open.path', { id: s.id }) },
     { icon: ICONS.copy, label: t('menu.copyId'), hint: s.id, run: () => api.cmd('clipboard.write', { text: s.id }) },
+    ...(Dictation.available ? [{ icon: ICONS.mic, label: t('menu.voiceTab'), hint: voiceKeyName(), checked: s.voice !== false, run: () => setTabVoice(s.id, s.voice === false) }] : []),
     { icon: ICONS.restart, label: t('menu.restart'), run: () => restartSession(s.id) },
     '-',
     { icon: ICONS.close, label: t('menu.close'), hint: 'Ctrl+Shift+W', danger: true, run: () => closeSession(s.id) });
@@ -753,6 +783,11 @@ async function settingsMenu(at) {
     { icon: ICONS.bolt, label: hooksOn ? t('menu.hooksOn') : t('menu.hooksOff'), checked: hooksOn, run: () => installHooks(hooksOn) },
     { icon: ICONS.gear, label: t('pal.openSettings'), run: () => api.cmd('open.settings') },
     { icon: ICONS.open, label: t('menu.dataFolder'), run: () => api.cmd('open.data') },
+    ...(Dictation.available ? [
+      { head: t('menu.voice') },
+      { icon: ICONS.mic, label: t('menu.voiceKey'), hint: voiceKeyName(), run: openKeyPick },
+      { icon: ICONS.mic, label: t('menu.voiceNewTabs'), checked: newTabVoice(), run: () => setNewTabVoice(!newTabVoice()) },
+    ] : []),
     '-',
     ...(S.api ? [{ icon: ICONS.api, label: t('pal.copyApi'), hint: S.api.url.replace('http://', ''), run: () => api.cmd('clipboard.write', { text: S.api.url }) }] : []),
     { icon: ICONS.collapse, label: t('menu.hideSidebar'), hint: 'Ctrl+Shift+B', run: toggleSidebar },
@@ -762,6 +797,53 @@ async function settingsMenu(at) {
     { icon: ICONS.update, label: t('update.check'), run: UpdateBar.check },
     { icon: ICONS.bolt, label: `Kolonka ${S.version}`, run: () => {} },
   ], at);
+}
+
+// =============== voice input settings ===============
+function newTabVoice() { return !(S.settings.dictation && S.settings.dictation.newTabs === false); }
+async function setNewTabVoice(on) {
+  const r = await api.cmd('settings.set', { key: 'dictation.newTabs', value: on });
+  if (r && r.error) return toastError(r.error);
+  S.settings.dictation = Object.assign({}, S.settings.dictation, { newTabs: on });
+  showToast({ title: on ? t('voice.newTabsOnToast') : t('voice.newTabsOffToast'), text: t('voice.newTabsHint') });
+}
+
+// Press a key to use it for voice input. Every key goes to this dialog while it is open.
+let keyPickHandler = null;
+function openKeyPick() {
+  closeMenu();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  const box = $('#keypick');
+  box.hidden = false;
+  $('#kp-key').textContent = voiceKeyName();
+  $('#kp-note').textContent = '';
+  let saving = false;
+  keyPickHandler = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type !== 'keydown' || e.repeat || saving) return;
+    if (e.code === 'Escape') return closeKeyPick();
+    // AltGr arrives as ControlLeft + AltRight: a key that is not on the list waits for the next one
+    if (!VoiceKeys.isVoiceKey(e.code)) { $('#kp-note').textContent = t('keypick.notThis', { key: e.code || e.key }); return; }
+    saving = true;
+    $('#kp-key').textContent = VoiceKeys.voiceKeyLabel(e.code, t);
+    const r = await api.cmd('settings.set', { key: 'dictation.key', value: e.code });
+    saving = false;
+    if (r && r.error) { $('#kp-key').textContent = voiceKeyName(); $('#kp-note').textContent = r.error; return; }
+    Dictation.setKey(e.code);
+    S.settings.dictation = Object.assign({}, S.settings.dictation, { key: e.code });
+    closeKeyPick();
+    showToast({ title: t('keypick.saved', { key: voiceKeyName() }), text: t('voice.hint', { key: voiceKeyName() }) });
+  };
+  window.addEventListener('keydown', keyPickHandler, true);
+  window.addEventListener('keyup', keyPickHandler, true);
+}
+function closeKeyPick() {
+  $('#keypick').hidden = true;
+  window.removeEventListener('keydown', keyPickHandler, true);
+  window.removeEventListener('keyup', keyPickHandler, true);
+  keyPickHandler = null;
+  terms.get(S.state.active)?.term.focus();
 }
 
 // =============== toasts ===============
@@ -810,6 +892,7 @@ function wireChrome() {
     else if (e.key === 'Escape') { closePalette(); e.preventDefault(); }
   });
   $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palette') closePalette(); });
+  $('#keypick').addEventListener('mousedown', (e) => { if (e.target.id === 'keypick') closeKeyPick(); });
 
   const fi = $('#find-input');
   fi.addEventListener('input', () => runFind(0));

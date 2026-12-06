@@ -80,6 +80,15 @@
       <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> <i data-i18n="pal.kSelect">select</i></span><span><kbd>Enter</kbd> <i data-i18n="pal.kOpen">open</i></span><span><kbd>Esc</kbd> <i data-i18n="pal.kClose">close</i></span></div>
     </div>
   </div>
+  <div id="keypick" hidden>
+    <div class="kp-box" role="dialog" aria-labelledby="kp-title">
+      <div class="kp-title" id="kp-title" data-i18n="keypick.title">Key for voice input</div>
+      <div class="kp-key" id="kp-key"></div>
+      <div class="kp-note" id="kp-note"></div>
+      <div class="kp-help" data-i18n="keypick.help">Space, right Ctrl, right Alt, right Shift, the Menu key, Pause, Scroll Lock or F1–F24</div>
+      <div class="pal-foot"><span><kbd>Esc</kbd> <i data-i18n="pal.kClose">close</i></span></div>
+    </div>
+  </div>
   <div id="menu" hidden></div>
   <div id="toasts"></div>
 
@@ -91,6 +100,7 @@
   <script src="../../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"></script>
   <script src="../shared/i18n.js"></script>
   <script src="../shared/update-policy.js"></script>
+  <script src="../shared/voice-keys.js"></script>
   <script src="icons.js"></script>
   <script src="uilogic.js"></script>
   <script src="dictation.js"></script>
