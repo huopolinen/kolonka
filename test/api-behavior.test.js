@@ -230,3 +230,36 @@ test('remote: list allowed hosts, forget a remembered one; rerun and ssh pass th
   r = await call(api, 'POST', '/api/sessions', { cwd: dir, ssh: { destination: 'myserver', options: ['-o', 'ProxyCommand=calc'] } });
   assert.equal(r.status, 400, 'unsafe ssh options are refused');
 });
+
+// ---------- input that waits for the shell ----------
+
+// a tab that is still starting holds input until its shell's first prompt (session.js send)
+function holdInput(s) {
+  const held = [];
+  s.send = (d) => new Promise((resolve) => held.push(() => { s.written.push(d); resolve(s.seq); }));
+  return held;
+}
+
+test('type answers once the shell has the input, with the seq right before it', async (t) => {
+  const { api, model, dir } = await start(t);
+  const s = model.createSession({ cwd: dir });
+  const held = holdInput(s);
+  let answered = false;
+  const pending = call(api, 'POST', `/api/sessions/${s.id}/type`, { text: 'echo hi', enter: true }).then((r) => { answered = true; return r; });
+  await tick(50);
+  assert.equal(answered, false, 'no answer while the input waits');
+  s.emitData('$ '); // the first prompt
+  held.shift()();
+  const r = await pending;
+  assert.equal(r.status, 200);
+  assert.equal(r.body.seq, 1, 'the prompt is before the input');
+  assert.deepEqual(s.written, ['echo hi\r']);
+});
+
+test('keys into a tab that exits before its prompt is 409, not ok', async (t) => {
+  const { api, model, dir } = await start(t);
+  const s = model.createSession({ cwd: dir });
+  s.send = () => Promise.resolve(null);
+  const r = await call(api, 'POST', `/api/sessions/${s.id}/keys`, { keys: ['enter'] });
+  assert.equal(r.status, 409);
+});

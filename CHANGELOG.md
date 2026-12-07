@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Tabs:** a command typed into the first tab right after the first start (an empty data folder) no longer loses its first character (`cho: command not found`) or all of it in Git Bash. A new tab starts its shell at the window's size instead of resizing it while the shell is starting, and input waits until the shell has drawn its first prompt (at most 8 s); `type`, `run` and `keys` answer once the shell has the input. Input and a resize of the window are kept at least 100 ms apart.
+
 ## 0.2.0
 
 0.1.0 doesn't update itself — install 0.2.0 once manually; from 0.2.0 on updates arrive automatically. Your tabs, settings and voice files stay.

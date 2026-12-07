@@ -293,7 +293,7 @@ ipcMain.on('pty:input', (_e, id, data) => { const s = model.sessions.get(id); if
 ipcMain.on('pty:resize', (_e, id, cols, rows) => {
   const s = model.sessions.get(id);
   if (s) s.resize(cols, rows);
-  if (cols > 10 && rows > 3) model.lastSize = { cols, rows };
+  model.windowSize(cols, rows);
 });
 ipcMain.handle('cmd', async (_e, name, args = {}) => {
   try {

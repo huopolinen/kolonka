@@ -48,6 +48,7 @@ class FakeSession extends EventEmitter {
     if (this.opts.deferred) { this.deferred = true; this.exited = true; }
   }
   write(data) { if (!this.exited) this.written.push(data); }
+  send(data) { const seq = this.seq; this.write(data); return Promise.resolve(this.exited ? null : seq); }
   kill() { this.killed = true; this.exited = true; this.emit('killed'); }
 
   // test helpers: output from the "process"

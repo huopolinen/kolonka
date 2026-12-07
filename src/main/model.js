@@ -61,6 +61,9 @@ class Model extends EventEmitter {
     this.activeId = null;
     this.counters = { w: 0, s: 0 };
     this.lastSize = { cols: 120, rows: 32 };
+    // the size of the window's terminal is known (saved in state.json, or reported by the window): until it is,
+    // new tabs wait for it before they start their shell (see windowSize)
+    this._sizeKnown = false;
     this.stateFile = path.join(dataDir, 'state.json');
     this._saveTimer = null;
     this._changeTimer = null;
@@ -77,7 +80,7 @@ class Model extends EventEmitter {
     const rerunAll = this.settings.restore === 'rerun';
     if (st && Array.isArray(st.workspaces) && st.workspaces.length) {
       this.counters = Object.assign({ w: 0, s: 0 }, st.counters);
-      if (st.lastSize) this.lastSize = st.lastSize;
+      if (validSize(st.lastSize)) { this.lastSize = { cols: st.lastSize.cols, rows: st.lastSize.rows }; this._sizeKnown = true; }
       for (const w of st.workspaces) {
         if (!w || typeof w.id !== 'string' || this.ws(w.id)) continue;
         const ws = { id: w.id, name: String(w.name || w.id), collapsed: !!w.collapsed, sessionIds: [] };
@@ -336,7 +339,7 @@ class Model extends EventEmitter {
       id, name, workspaceId, cwd, shellKey: key, command, runCommand: ssh ? false : runCommand,
       ssh: ssh || null, rerun: !!rerun, deferred: !!deferred,
       fromRemote: !!fromRemote, remoteRoot: remoteRoot || null, nameFromServer: !!nameFromServer,
-      shell, cols: this.lastSize.cols, rows: this.lastSize.rows,
+      shell, cols: this.lastSize.cols, rows: this.lastSize.rows, waitForSize: !this._sizeKnown,
       scrollback: this.settings.scrollback, env: this.extraEnv, pathPrepend: this.pathPrepend,
     });
     const ws = this.ws(workspaceId);
@@ -355,6 +358,15 @@ class Model extends EventEmitter {
       s.term && s.term.write(`\r\n\x1b[31mFailed to start ${shell.file}: ${e.message}\x1b[0m\r\n`);
     }
     return s;
+  }
+
+  // The window sized a tab's terminal (pty:resize): new tabs open at that size, and tabs that wait for the
+  // first size (the first tab of a first start) start their shell with it now.
+  windowSize(cols, rows) {
+    if (!validSize({ cols, rows })) return;
+    this.lastSize = { cols, rows };
+    this._sizeKnown = true;
+    for (const s of this.sessions.values()) if (s.waitingForSize) s.resize(cols, rows);
   }
 
   defaultShellKey() {
@@ -389,6 +401,9 @@ class Model extends EventEmitter {
     s.on('remote', (msg) => {
       if (!live()) return;
       this.handleRemote(s, msg).catch((e) => this._log('warn', `remote control from ${s.id}: ${e && e.stack || e}`));
+    });
+    s.on('ready', ({ by, ms }) => {
+      if (live()) this._log(by === 'prompt' ? 'info' : 'warn', `${s.id}: ${by === 'prompt' ? 'shell prompt' : 'no prompt mark from the shell'} after ${ms} ms, input goes to it`);
     });
     s.on('exit', (code) => {
       if (!live()) return;
@@ -690,6 +705,17 @@ class Model extends EventEmitter {
     return s;
   }
 
+  // type for the API: resolves once the input has reached the shell. A tab that is still starting holds it
+  // until its shell has drawn the first prompt (see Session.send), so the seq returned here, the last output
+  // before the input, makes `wait --since` / `run --wait` see the echo of the command as the first line.
+  async send(t, text) {
+    const s = this.resolveSession(t);
+    if (s.exited) throw new ApiError(409, `session ${s.id} has exited`);
+    const seq = await s.send(text);
+    if (typeof seq !== 'number') throw new ApiError(409, `session ${s.id} exited or was closed before the input reached it`);
+    return { session: s, seq };
+  }
+
   // Wait for: a regex in new output / on screen, silence, or process exit.
   //   since:    also search output that arrived after this seq (as returned by type/keys), so
   //             nothing is missed between typing a command and starting to wait
@@ -800,5 +826,8 @@ class Model extends EventEmitter {
 }
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// a terminal size worth remembering (a hidden or collapsed window reports tiny ones)
+function validSize(z) { return !!z && Number.isInteger(z.cols) && Number.isInteger(z.rows) && z.cols > 10 && z.rows > 3; }
 
 module.exports = { Model, ApiError, STATUSES };

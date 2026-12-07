@@ -59,23 +59,26 @@ function detectShells(dataDir) {
       file: bash,
       args: ['--rcfile', bashInitFile(dataDir).replace(/\\/g, '/'), '-i'],
       env: { CHERE_INVOKING: '1', TERM: 'xterm-256color' },
+      reportsPrompt: true, // OSC 7 from PROMPT_COMMAND: input waits for the first prompt (session.js send)
     };
   }
   const pwsh = findPwsh();
   if (pwsh) {
-    shells.pwsh = { label: 'PowerShell 7', file: pwsh, args: ['-NoLogo', '-NoExit', '-Command', PS_INIT], env: {} };
+    shells.pwsh = { label: 'PowerShell 7', file: pwsh, args: ['-NoLogo', '-NoExit', '-Command', PS_INIT], env: {}, reportsPrompt: true };
   }
   shells.powershell = {
     label: 'Windows PowerShell',
     file: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     args: ['-NoLogo', '-NoExit', '-Command', PS_INIT],
     env: {},
+    reportsPrompt: true,
   };
   shells.cmd = {
     label: 'Command Prompt',
     file: process.env.ComSpec || 'cmd.exe',
     args: [],
     env: { PROMPT: '$e]9;9;$P$e\\$P$G' },
+    reportsPrompt: true,
   };
   return shells;
 }
