@@ -135,6 +135,8 @@ Options go before the command for `new`, `type` and `run`: from the first word o
 
 `wait` matches a regex against **new** output since the call (or the visible screen with `--screen`), waits for `--idle MS` of silence, or for `--exit`. Exit code 2 means timeout; `--timeout 0` waits without a limit.
 
+A tab that is still starting takes input once its shell (Git Bash, PowerShell, cmd) has drawn its first prompt, at most 8 seconds after it started: `type`, `run` and `keys` answer when the shell has the input, so a script can type into a tab right after `kolonka new` or right after Kolonka starts.
+
 Two things to know when you wait for the output of a command you have just typed:
 
 - **Output can arrive before `wait` starts.** A fast command may print its result between `kolonka run` and `kolonka wait`. Use `run --wait RE` (one call), or take the position from `type`/`run`/`keys --json` (`{"seq": N}`) and pass it as `wait --since N`: output after that position is searched too.
@@ -153,8 +155,8 @@ While Kolonka runs, `%APPDATA%\Kolonka\control.json` holds `{ url, port, token }
 | POST | `/api/sessions` | `{workspace, name, cwd, shell, command, select, after, rerun}` |
 | GET · PATCH · DELETE | `/api/sessions/:t` | PATCH `{name, status, workspace, index}` |
 | POST | `/api/sessions/:t/select` · `/restart` | |
-| POST | `/api/sessions/:t/type` | `{text, enter}` → `{seq}` |
-| POST | `/api/sessions/:t/keys` | `{keys: ["ctrl+c", "enter"]}` → `{seq}` |
+| POST | `/api/sessions/:t/type` | `{text, enter}` → `{seq}`, once the input has reached the shell (409 if the tab exits first) |
+| POST | `/api/sessions/:t/keys` | `{keys: ["ctrl+c", "enter"]}` → `{seq}`, the same |
 | GET | `/api/sessions/:t/text` | `?lines=N&all=1` |
 | POST | `/api/sessions/:t/wait` | `{pattern, screen, idle, exit, since, skipEcho, timeout}`; `since`: a `seq` from type/keys (the last ~256 KB of output are kept); `timeout`: ms, default 30000, `0` = no limit; a wait ends when the client disconnects |
 | GET | `/api/sessions/:t/stream` | SSE, raw output; ends when the session is closed |

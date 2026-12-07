@@ -12,6 +12,16 @@ const { parseRemoteOsc, notifyFromOsc9, notifyFromOsc777, newToken } = require('
 
 const VERSION = require('../../package.json').version;
 
+// When input may reach the shell (see send). Git Bash under ConPTY loses typed characters (the first one, or
+// the whole line) that arrive while it is still starting, or at the same moment as a resize of the console.
+const TIMING = {
+  sizeWaitMs: 4000,     // a tab created before the window has sized any tab starts at the latest after this
+  readyWaitMs: 8000,    // a shell that reports its prompt takes input at the latest after this, prompt or not
+  promptQuietMs: 50,    // after the first prompt mark: ready once the output pauses this long (the prompt is drawn)
+  promptMaxMs: 500,     // … or this long after the mark, whatever the output does
+  settleMs: 100,        // input and a console resize are never closer to each other than this
+};
+
 class Session extends EventEmitter {
   constructor(opts) {
     super();
@@ -54,19 +64,26 @@ class Session extends EventEmitter {
     this._killed = false;
     this._closed = null; // settles when the pty has closed for good; null while no process was started
     this.output = new OutputLog();
+    this._timing = Object.assign({}, TIMING, opts.timing); // tests pass shorter times
+    this._waitForSize = !!opts.waitForSize; // start the pty only once the window gives its size (see model.windowSize)
+    this._ready = false;        // the shell has drawn its first prompt: input goes straight to it
+    this._promptAt = 0;
+    this._inbox = [];           // [data, resolve]: input waiting for the shell, in order
+    this._lastInputAt = 0;
+    this._wantSize = null;      // a resize waiting for input that has just been written to settle
+    this._timers = {};
   }
 
   start() {
-    const sh = this._shell;
     // the same width tables and scrollback as the window, so the API sees what the user sees
     this.term = new Terminal({ cols: this.cols, rows: this.rows, scrollback: this._scrollback, allowProposedApi: true });
     this.serializer = new SerializeAddon();
     this.term.loadAddon(this.serializer);
     this.term.loadAddon(new Unicode11Addon());
     this.term.unicode.activeVersion = '11';
-    this.term.parser.registerOscHandler(7, (data) => { this._setCwd(parseOsc7(data)); return true; });
+    this.term.parser.registerOscHandler(7, (data) => { this._promptMark(); this._setCwd(parseOsc7(data)); return true; });
     this.term.parser.registerOscHandler(9, (data) => {
-      if (data.startsWith('9;')) { this._setCwd(data.slice(2).replace(/^"|"$/g, '')); return true; }
+      if (data.startsWith('9;')) { this._promptMark(); this._setCwd(data.slice(2).replace(/^"|"$/g, '')); return true; }
       const n = notifyFromOsc9(data);
       if (n) { this.emit('remote', n); return true; }
       return false;
@@ -80,13 +97,45 @@ class Session extends EventEmitter {
     });
     this.term.onTitleChange((t) => { this.title = t; this.emit('meta', 'title'); });
     this.term.onBell(() => this.emit('bell'));
+    this.startedAt = Date.now();
     if (this._deferred) {
       this.deferred = true;
       this.exited = true;
-      this.startedAt = Date.now();
       return;
     }
+    // The first tab of a first start is created before the window exists. Started at a guessed size, its shell
+    // would get a resize while it is still starting: it waits for the window's size instead (or sizeWaitMs).
+    if (this._waitForSize) {
+      this._timer('size', this._timing.sizeWaitMs, () => this._startLater());
+      return;
+    }
+    this._spawn();
+  }
 
+  get waitingForSize() { return !!this._timers.size && !this.proc && !this._killed; }
+
+  _timer(name, ms, fn) {
+    clearTimeout(this._timers[name]);
+    this._timers[name] = setTimeout(() => { this._timers[name] = null; fn(); }, ms);
+  }
+
+  _clearTimer(name) { clearTimeout(this._timers[name]); this._timers[name] = null; }
+
+  // A start that comes from a timer or a resize: a failure is shown in the tab like a failed start (see model._spawn).
+  _startLater() {
+    this._clearTimer('size');
+    if (this.proc || this._killed || this.exited) return;
+    try { this._spawn(); } catch (e) {
+      this.exited = true;
+      this.exitCode = -1;
+      try { this.term.write(`\r\n\x1b[31mFailed to start ${this._shell.file}: ${e.message}\x1b[0m\r\n`); } catch { /* disposed */ }
+      this._dropInput();
+      this.emit('exit', -1);
+    }
+  }
+
+  _spawn() {
+    const sh = this._shell;
     const env = Object.assign({}, process.env, sh.env || {}, this._env, {
       COLORTERM: 'truecolor',
       TERM_PROGRAM: 'kolonka',
@@ -132,9 +181,35 @@ class Session extends EventEmitter {
       if (this._killed) return;
       this.exited = true;
       this.exitCode = exitCode;
+      this._dropInput();
       this.emit('exit', exitCode);
     });
-    if (this.command && this._runCommand) setTimeout(() => this.write(this.command + '\r'), 400);
+    // A shell that marks its prompt (OSC 7 / OSC 9;9, see shells.js) takes input once it has drawn the first one;
+    // until then input waits in order. Any other program gets input right away, as before.
+    if (sh.reportsPrompt) this._timer('ready', this._timing.readyWaitMs, () => this._setReady('timeout'));
+    else this._ready = true;
+    if (this.command && this._runCommand) {
+      // the tab's own command goes before anything typed into the tab while it was starting
+      if (sh.reportsPrompt) this._inbox.unshift([this.command + '\r', () => {}]);
+      else setTimeout(() => this.write(this.command + '\r'), 400);
+    }
+    this._pump();
+  }
+
+  // The shell printed its prompt mark: it is ready once the prompt itself is out (the output pauses).
+  _promptMark() {
+    if (this._ready || !this.proc || this._killed) return;
+    if (!this._promptAt) this._promptAt = Date.now();
+    const left = this._promptAt + this._timing.promptMaxMs - Date.now();
+    this._timer('quiet', Math.max(0, Math.min(this._timing.promptQuietMs, left)), () => this._setReady('prompt'));
+  }
+
+  _setReady(by) {
+    if (this._ready || this._killed) return;
+    this._ready = true;
+    this._clearTimer('ready'); this._clearTimer('quiet');
+    this.emit('ready', { by, ms: Date.now() - this.startedAt });
+    this._pump();
   }
 
   // Any program in the terminal can print OSC 7 / OSC 9;9, so the path is untrusted: local drive paths only.
@@ -148,20 +223,68 @@ class Session extends EventEmitter {
     this.lastOutputAt = Date.now();
     this.output.append(data, this.seq);
     this.term.write(data);
+    // more of the first prompt: wait for it to finish (see _promptMark)
+    if (this._promptAt && !this._ready) this._promptMark();
     this.emit('data', data, this.seq);
   }
 
-  write(data) {
-    if (!this.exited && this.proc) this.proc.write(data);
+  // Input from the window (keys, paste, dictation): in order with everything else, never dropped while the
+  // shell is starting.
+  write(data) { this.send(data); }
+
+  // Input for the shell. It waits while the pty is not started yet, while a shell that reports its prompt has
+  // not drawn the first one, and for settleMs after a resize. Resolves with the last output seq before the input
+  // reached the shell (what `wait --since` needs), or null if the session ended first.
+  send(data) {
+    if (this.exited || this._killed) return Promise.resolve(null);
+    return new Promise((resolve) => { this._inbox.push([data, resolve]); this._pump(); });
+  }
+
+  _pump() {
+    if (!this._inbox.length || this._timers.pump) return;
+    if (this.exited || this._killed || !this.proc || !this._ready) return; // the start / the prompt pumps again
+    const wait = this.lastResizeAt + this._timing.settleMs - Date.now();
+    if (wait > 0) { this._timer('pump', wait, () => this._pump()); return; }
+    const items = this._inbox;
+    this._inbox = [];
+    const seq = this.seq;
+    try { this.proc.write(items.map((i) => i[0]).join('')); } catch { for (const [, done] of items) done(null); return; }
+    this._lastInputAt = Date.now();
+    for (const [, done] of items) done(seq);
+  }
+
+  _dropInput() {
+    const items = this._inbox;
+    this._inbox = [];
+    for (const [, done] of items) done(null);
   }
 
   resize(cols, rows) {
     cols = Math.max(2, cols | 0); rows = Math.max(1, rows | 0);
-    if (cols === this.cols && rows === this.rows) return;
-    this.cols = cols; this.rows = rows;
+    if (this.waitingForSize) {
+      // the size the window gives: the pty starts with it, so the shell sees no resize while it starts
+      this.cols = cols; this.rows = rows;
+      try { this.term.resize(cols, rows); } catch { /* disposed */ }
+      this._startLater();
+      return;
+    }
+    this._wantSize = { cols, rows };
+    this._applySize();
+  }
+
+  // A resize right after input waits until settleMs after it (the input before the resize, see TIMING).
+  _applySize() {
+    const want = this._wantSize;
+    if (!want || this._killed) return;
+    if (want.cols === this.cols && want.rows === this.rows) { this._wantSize = null; return; }
+    const live = !this.exited && this.proc;
+    const wait = live ? this._lastInputAt + this._timing.settleMs - Date.now() : 0;
+    if (wait > 0) { if (!this._timers.resize) this._timer('resize', wait, () => this._applySize()); return; }
+    this._wantSize = null;
+    this.cols = want.cols; this.rows = want.rows;
     this.lastResizeAt = Date.now();
-    this.term.resize(cols, rows);
-    if (!this.exited && this.proc) { try { this.proc.resize(cols, rows); } catch { /* the process may have exited */ } }
+    this.term.resize(want.cols, want.rows);
+    if (live) { try { this.proc.resize(want.cols, want.rows); } catch { /* the process may have exited */ } }
   }
 
   // Stop the process for good (close or restart). Listeners get a 'killed' event and are then
@@ -169,6 +292,8 @@ class Session extends EventEmitter {
   kill() {
     if (this._killed) return;
     this._killed = true;
+    for (const name of Object.keys(this._timers)) this._clearTimer(name);
+    this._dropInput();
     if (!this.exited && this.proc) { try { this.proc.kill(); } catch { /* ignore */ } }
     this.exited = true;
     try { this.term.dispose(); } catch { /* ignore */ }
@@ -262,4 +387,4 @@ class Session extends EventEmitter {
   }
 }
 
-module.exports = { Session, stripAnsi };
+module.exports = { Session, stripAnsi, TIMING };
