@@ -48,6 +48,27 @@ test('a shell without args starts (args are optional in settings.json shells)', 
   assert.equal(pty.spawned.file, 'cmd.exe');
 });
 
+test('closed() settles only when the killed pty reports its exit, and gives up after the time limit', { skip }, async (t) => {
+  const { s, pty } = make(t);
+  s.start();
+  s.kill();
+  let settled = null;
+  s.closed().then((v) => { settled = v; });
+  assert.equal(await s.closed(30), false, 'the pty has not closed yet');
+  assert.equal(settled, null);
+  pty.exit(1); // node-pty reports the exit of a killed shell once its pipes are shut
+  assert.equal(await s.closed(30), true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, true);
+});
+
+test('closed() of a tab that never started a process settles at once', { skip }, async (t) => {
+  const { s, pty } = make(t, { deferred: true });
+  s.start();
+  assert.equal(pty.spawned, null);
+  assert.equal(await s.closed(30), true);
+});
+
 test('after kill, late output and the exit of the old pty reach nobody', { skip }, (t) => {
   const { s, pty } = make(t);
   s.start();

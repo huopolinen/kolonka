@@ -13,13 +13,33 @@
   // The key belongs to an IME composition (Chinese, Japanese, Korean input): leave it alone.
   function isComposing(e) { return !!e.isComposing || e.keyCode === 229; }
 
-  // What a key in a terminal does with the clipboard: 'copy-clear' (Ctrl+C with a selection),
-  // 'copy' (Ctrl+Shift+C), 'paste' (Ctrl+V, Ctrl+Shift+V) or null.
+  // What a key in a terminal does with the clipboard: 'copy-clear', 'copy', 'paste' or null (the key
+  // goes to the program in the tab).
+  //   Ctrl+C          copy-clear with a selection; without one it is the program's Ctrl+C (interrupt)
+  //   Ctrl+Shift+C    copy
+  //   Ctrl+V, Ctrl+Shift+V, Shift+Insert   paste
+  //   Ctrl+Insert     copy, with a selection
+  //   Cmd+C / Cmd+V   a Mac keyboard on Windows (Cmd arrives as the Windows key, metaKey): copy with a
+  //                   selection / paste. Windows itself keeps some Win+letter shortcuts (Win+V is the
+  //                   clipboard history) and never passes them to an app.
   function clipboardAction(e, hasSelection) {
-    if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return null; // AltGr is Ctrl+Alt
-    if (!e.shiftKey && isKey(e, 'c') && hasSelection) return 'copy-clear';
-    if (e.shiftKey && isKey(e, 'c')) return 'copy';
-    if (isKey(e, 'v')) return 'paste';
+    if (e.type !== 'keydown' || e.altKey) return null; // AltGr is Ctrl+Alt: it types characters
+    const ctrl = !!e.ctrlKey; const shift = !!e.shiftKey; const meta = !!e.metaKey;
+    if (e.code === 'Insert' || e.key === 'Insert') {
+      if (shift && !ctrl && !meta) return 'paste';
+      if (ctrl && !shift && !meta) return hasSelection ? 'copy' : null;
+      return null;
+    }
+    if (ctrl && meta) return null;
+    if (ctrl) {
+      if (isKey(e, 'c')) return shift ? 'copy' : (hasSelection ? 'copy-clear' : null);
+      if (isKey(e, 'v')) return 'paste';
+      return null;
+    }
+    if (meta && !shift) {
+      if (isKey(e, 'c')) return hasSelection ? 'copy' : null;
+      if (isKey(e, 'v')) return 'paste';
+    }
     return null;
   }
 

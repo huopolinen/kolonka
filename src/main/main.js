@@ -11,9 +11,11 @@ const { openableDir } = require('./paths');
 const { displayCmd } = require('./remote');
 const { publicSettings, settingsSecrets } = require('./settings-public');
 const { needsPrivateAcl, restrictToUser } = require('./acl');
-const { loadSettings } = require('./settings');
+const { loadSettings, saveSetting } = require('./settings');
+const { isVoiceKey } = require('../shared/voice-keys');
 const { resolveDataDir } = require('./datadir');
 const { Updater } = require('./updater');
+const { quitGate } = require('./quit');
 const UpdatePolicy = require('../shared/update-policy');
 const I18N = require('../shared/i18n');
 
@@ -306,9 +308,17 @@ ipcMain.handle('cmd', async (_e, name, args = {}) => {
       case 'workspace.create': return model.createWorkspace(args).id;
       case 'workspace.update': model.updateWorkspace(args.id, args); return true;
       case 'workspace.delete': return model.deleteWorkspace(args.id, { force: true });
-      // asynchronous since Electron 44 (W3C-style clipboard API): await, so a failure reaches the catch below
-      case 'clipboard.read': return await clipboard.readText();
+      // await: harmless for a plain value, and a failure of a promise reaches the catch below
+      case 'clipboard.read': {
+        const text = await clipboard.readText();
+        if (typeof text !== 'string') throw new Error('the clipboard returned ' + typeof text);
+        return text;
+      }
       case 'clipboard.write': await clipboard.writeText(String(args.text || '')); return true;
+      // a screenshot: programs like Claude Code paste it themselves (Alt+V), the window says so
+      case 'clipboard.hasImage': return (await clipboard.availableFormats()).some((f) => /^image\//.test(f));
+      // an option picked in the window, written into settings.json in place (comments stay)
+      case 'settings.set': return setSetting(args.key, args.value);
       case 'hooks.status': return require(path.join(BIN_DIR, 'hooks.js')).installed();
       case 'hooks.install': {
         const hooks = require(path.join(BIN_DIR, 'hooks.js'));
@@ -348,6 +358,25 @@ ipcMain.handle('cmd', async (_e, name, args = {}) => {
     return { error: e.message };
   }
 });
+
+// Options the window may change. Each applies at once, without a restart.
+function setSetting(key, value) {
+  if (settingsError) throw new Error(t('settings.brokenNoSave'));
+  if (key === 'dictation.key') {
+    if (!isVoiceKey(value)) throw new Error('not a voice input key: ' + value);
+    saveSetting(path.join(DATA_DIR, 'settings.json'), ['dictation', 'key'], value);
+    settings.dictation.key = value;
+    dictation.cfg.key = value;
+    return { key: value };
+  }
+  if (key === 'dictation.newTabs') {
+    if (typeof value !== 'boolean') throw new Error('dictation.newTabs must be true or false');
+    saveSetting(path.join(DATA_DIR, 'settings.json'), ['dictation', 'newTabs'], value);
+    settings.dictation.newTabs = value;
+    return { newTabs: value };
+  }
+  throw new Error('unknown setting ' + key);
+}
 
 // ---------- lifecycle ----------
 app.on('second-instance', () => focusWindow());
@@ -449,7 +478,13 @@ function shutdown() {
   crash.log('info', 'quit');
   crash.cleanExit();
 }
-app.on('before-quit', shutdown);
+app.on('before-quit', quitGate({
+  shutdown,
+  whenClosed: (ms) => model.whenClosed(ms),
+  quit: () => app.quit(),
+  hide: () => { for (const w of BrowserWindow.getAllWindows()) w.hide(); },
+  log: (level, msg) => crash.log(level, msg),
+}));
 app.on('window-all-closed', () => app.quit());
 
 function debounce(fn, ms) {

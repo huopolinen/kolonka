@@ -6,6 +6,18 @@
 
 - **Tabs:** a command typed into the first tab right after the first start (an empty data folder) no longer loses its first character (`cho: command not found`) or all of it in Git Bash. A new tab starts its shell at the window's size instead of resizing it while the shell is starting, and input waits until the shell has drawn its first prompt (at most 8 s); `type`, `run` and `keys` answer once the shell has the input. Input and a resize of the window are kept at least 100 ms apart.
 
+## 0.3.0 (2026-12-06)
+
+### New
+
+- **Voice input per tab.** Turn it off in a tab (right-click the tab, or the command palette) and the hold key does its normal job there — for tabs with Claude Code's own voice mode on Space, while ssh tabs keep Kolonka's. A crossed-out microphone marks such a tab; the choice is saved with the tab. ⚙ → *Voice input* → *On in new tabs* sets the default (`dictation.newTabs`). Scripts: `kolonka voice on|off`, `kolonka new --voice off`, `"voice"` in `PATCH /api/sessions/:s`.
+- **Pick the voice input key in the window.** ⚙ → *Voice input* → *Key*, press Space, right Ctrl / Alt / Shift, the Menu key, Pause, Scroll Lock or an F-key. Saved to `settings.json` with your comments kept, works without a restart.
+
+### Fixed
+
+- **Copy and paste:** Shift+Insert and Ctrl+Insert, Ctrl+Shift+V, and Cmd+C / Cmd+V from a Mac keyboard work too. A paste that fails or finds no text now says so instead of doing nothing; an image in the clipboard points to Alt+V for Claude Code. If Ctrl+V does nothing for you on the Russian layout, you are on 0.1.0: it read the letter, not the key, and cannot update itself — install the latest release once.
+- **Quitting no longer crashes now and then on Windows.** Kolonka now waits about a second for the shells to close before it exits. Exiting while they were still closing could end the process with an error (code 0xE06D7363) instead of a clean quit.
+
 ## 0.2.0
 
 0.1.0 doesn't update itself — install 0.2.0 once manually; from 0.2.0 on updates arrive automatically. Your tabs, settings and voice files stay.

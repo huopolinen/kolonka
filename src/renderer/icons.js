@@ -22,6 +22,7 @@ window.ICONS = (() => {
     dot: s('<circle cx="12" cy="12" r="4" class="fill"/>'),
     collapse: s('<path d="M7 10l5-5 5 5M7 14l5 5 5-5"/>'),
     search: s('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>'),
+    micOff: s('<path d="M15 10.5V6a3 3 0 0 0-5.6-1.5M9 9v2a3 3 0 0 0 4.6 2.5M5.5 11a6.5 6.5 0 0 0 10.4 5.2M18.5 11a6.4 6.4 0 0 1-.6 2.7M12 17.5V21M4 4l16 16"/>'),
     mic: s('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>'),
     bug: s('<rect x="7" y="8" width="10" height="12" rx="5"/><path d="M12 12v6M4 13h3M17 13h3M5 8l2.5 2M19 8l-2.5 2M5 19l2.5-2M19 19l-2.5-2M9.5 8a2.5 2.5 0 0 1 5 0"/>'),
     bolt: s('<path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/>'),

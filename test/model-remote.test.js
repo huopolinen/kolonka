@@ -91,6 +91,17 @@ test('the server can ask not to reconnect (rerun=0)', async (t) => {
   assert.equal(s.rerun, false);
 });
 
+test('a tab opened by a server has voice input as in the tab that asked, not the default for new tabs', async (t) => {
+  const env = makeModel(t, { settings: { remote: { allowHosts: ['myserver'] }, dictation: { newTabs: true } } });
+  const off = sshTab(env.model, env.dir);
+  env.model.updateSession(off.id, { voice: false });
+  assert.equal((await env.model.handleRemote(off, open(off, { host: '@same', cmd: 'claude' }))).voice, false);
+  env.model.settings.dictation.newTabs = false;
+  const on = sshTab(env.model, env.dir);
+  env.model.updateSession(on.id, { voice: true });
+  assert.equal((await env.model.handleRemote(on, open(on, { host: '@same', cmd: 'htop' }))).voice, true);
+});
+
 test('without the tab\'s token, an allowed host still needs the dialog, and never "Always" or rerun', async (t) => {
   const env = makeModel(t, { settings: { remote: { allowHosts: ['myserver'] } } });
   const { model } = env;
