@@ -64,17 +64,18 @@ function startApi({ model, dataDir, port, hooks }) {
   route('POST', '/api/sessions/:s/select', ({ p }) => { const s = model.selectSession(p.s); hooks.focus(); return sinfo(s); });
   route('POST', '/api/sessions/:s/restart', ({ p }) => sinfo(model.restartSession(p.s)));
   // seq: the last output seq before the input; pass it to wait as `since` to see all the output it caused
-  route('POST', '/api/sessions/:s/type', ({ p, body }) => {
+  // the answer comes once the shell has the input (a tab that is still starting takes it after its first prompt)
+  route('POST', '/api/sessions/:s/type', async ({ p, body }) => {
     let text = String(body.text ?? '');
     if (body.enter) text += '\r';
     text = text.replace(/\r?\n/g, '\r');
-    const s = model.type(p.s, text);
-    return { ok: true, bytes: text.length, session: s.id, seq: s.seq };
+    const { session, seq } = await model.send(p.s, text);
+    return { ok: true, bytes: text.length, session: session.id, seq };
   });
-  route('POST', '/api/sessions/:s/keys', ({ p, body }) => {
+  route('POST', '/api/sessions/:s/keys', async ({ p, body }) => {
     const keys = Array.isArray(body.keys) ? body.keys : [body.keys];
-    const s = model.type(p.s, keys.map(keyToSeq).join(''));
-    return { ok: true, session: s.id, seq: s.seq };
+    const { session, seq } = await model.send(p.s, keys.map(keyToSeq).join(''));
+    return { ok: true, session: session.id, seq };
   });
   route('GET', '/api/sessions/:s/text', async ({ p, q }) => {
     const s = model.resolveSession(p.s);

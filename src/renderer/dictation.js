@@ -1,5 +1,7 @@
 'use strict';
-/* Voice input: hold Space (or the key from settings.json → dictation.key) and speak.
+/* Voice input: hold Space (or the key picked in ⚙ / settings.json → dictation.key) and speak.
+   Each tab can turn it off for itself (sess.voice === false): there the key does its normal job, so a
+   program with its own hold-to-talk on the same key (Claude Code's voice mode) gets it.
    A short tap is a normal space. The transcript is pasted into the active tab, so it works with
    whatever runs there: bash, PowerShell, Claude Code, an ssh session on a server. */
 /* global ICONS */
@@ -56,9 +58,12 @@ window.Dictation = (() => {
   };
 
   // Called from the terminal key handler. Returns true when the event is consumed.
+  // sess: { id, voice, write(text), paste(text) }; voice false = voice input is off in this tab.
   function handleKey(e, sess) {
     if (e.isComposing || e.keyCode === 229) return false; // an IME is composing
-    if (!enabled() || e.code !== cfg.key) {
+    // a press that started in a tab with voice input still ends there (its keyup, its repeats)
+    const offHere = sess && sess.voice === false && state === 'idle';
+    if (!enabled() || e.code !== cfg.key || offHere) {
       // another key while Space is down but before the threshold: this is just typing
       if (state === 'pending' && e.type === 'keydown') flushTap();
       return false;
@@ -105,7 +110,7 @@ window.Dictation = (() => {
       state = 'idle';
       if (r.error) { hide(); Dictation.hooks.toast(t('dict.title'), r.error); return; }
       cfg.installed = true;
-      show('done', t('dict.ready'));
+      show('done', t('dict.ready', { key: window.VoiceKeys ? window.VoiceKeys.voiceKeyLabel(cfg.key, t) : cfg.key }));
       setTimeout(() => { if (state === 'idle') hide(); }, 2500);
       return;
     }
@@ -270,6 +275,12 @@ window.Dictation = (() => {
     setTimeout(() => { if (state === 'idle') hide(); }, 1300);
   }
 
-  const Dictation = { init, handleKey, toggle, enabled, get state() { return state; }, get debug() { return { chunks: chunks.length, peak, mic: !!mic, rate: mic && mic.ctx.sampleRate }; } };
+  // The key picked in the window (already saved to settings.json): a press in progress is dropped.
+  function setKey(code) {
+    if (state === 'pending') { clearTimeout(holdTimer); state = 'idle'; }
+    cfg.key = code;
+  }
+
+  const Dictation = { init, handleKey, toggle, enabled, setKey, get key() { return cfg.key; }, get available() { return !!cfg.enabled; }, get state() { return state; }, get debug() { return { chunks: chunks.length, peak, mic: !!mic, rate: mic && mic.ctx.sampleRate }; } };
   return Dictation;
 })();

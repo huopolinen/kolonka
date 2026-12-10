@@ -1,7 +1,10 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { msysToWin, parseOsc7 } = require('../src/main/shells');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { msysToWin, parseOsc7, detectShells } = require('../src/main/shells');
 
 test('msysToWin converts msys drive paths', () => {
   assert.equal(msysToWin('/c/Users/x'), 'C:\\Users\\x');
@@ -44,4 +47,15 @@ test('parseOsc7 returns null for non-Windows paths and other data', () => {
   assert.equal(parseOsc7('file://host/home/u'), null);
   assert.equal(parseOsc7('/c/Users/x'), null);
   assert.equal(parseOsc7('http://example.com/c/x'), null);
+});
+
+// input for a new tab waits for the shell's first prompt mark (session.js send); a built-in shell without
+// one would take input only after the time limit
+test('built-in shells print a prompt mark and say so', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kolonka-shells-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const shells = detectShells(dir);
+  for (const [key, sh] of Object.entries(shells)) assert.equal(sh.reportsPrompt, true, key);
+  assert.match(shells.cmd.env.PROMPT, /^\$e\]9;9;/);
+  if (shells.bash) assert.match(fs.readFileSync(path.join(dir, 'bash-init.sh'), 'utf8'), /PROMPT_COMMAND="__kolonka_osc7/);
 });

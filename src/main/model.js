@@ -60,9 +60,13 @@ class Model extends EventEmitter {
     this.shells = shells;
     this.workspaces = [];          // [{id, name, collapsed, sessionIds: []}]
     this.sessions = new Map();     // id -> Session
+    this._closing = new Set();     // killed sessions whose pty has not closed yet (see whenClosed)
     this.activeId = null;
     this.counters = { w: 0, s: 0 };
     this.lastSize = { cols: 120, rows: 32 };
+    // the size of the window's terminal is known (saved in state.json, or reported by the window): until it is,
+    // new tabs wait for it before they start their shell (see windowSize)
+    this._sizeKnown = false;
     this.stateFile = path.join(dataDir, 'state.json');
     this._saveTimer = null;
     this._changeTimer = null;
@@ -80,7 +84,7 @@ class Model extends EventEmitter {
     const rerunAll = this.settings.restore === 'rerun';
     if (st && Array.isArray(st.workspaces) && st.workspaces.length) {
       this.counters = Object.assign({ w: 0, s: 0 }, st.counters);
-      if (st.lastSize) this.lastSize = st.lastSize;
+      if (validSize(st.lastSize)) { this.lastSize = { cols: st.lastSize.cols, rows: st.lastSize.rows }; this._sizeKnown = true; }
       for (const w of st.workspaces) {
         if (!w || typeof w.id !== 'string' || this.ws(w.id)) continue;
         const ws = { id: w.id, name: String(w.name || w.id), collapsed: !!w.collapsed, sessionIds: [] };
@@ -98,7 +102,7 @@ class Model extends EventEmitter {
             cwd: dirOk(s.cwd) ? s.cwd : homeDir, shellKey: s.shell,
             command, runCommand: !!command && (rerun || rerunAll), ssh, rerun,
             deferred: !!ssh && !(rerun || rerunAll),
-            fromRemote: s.fromRemote === true, nameFromServer: s.nameFromServer === true,
+            fromRemote: s.fromRemote === true, nameFromServer: s.nameFromServer === true, voice: s.voice !== false,
             remoteRoot: typeof s.remoteRoot === 'string' && /^s\d+$/.test(s.remoteRoot) ? s.remoteRoot : null,
           });
         }
@@ -174,7 +178,8 @@ class Model extends EventEmitter {
             s.rerun ? { rerun: true } : {},
             s.fromRemote ? { fromRemote: true } : {},
             s.remoteRoot ? { remoteRoot: s.remoteRoot } : {},
-            s.nameFromServer ? { nameFromServer: true } : {})),
+            s.nameFromServer ? { nameFromServer: true } : {},
+            s.voice === false ? { voice: false } : {})),
       })),
     };
   }
@@ -318,7 +323,7 @@ class Model extends EventEmitter {
   // ssh: { destination, options, cmd, exe } makes the tab an ssh connection: ssh.exe is started
   // directly (no shell in between) with a command line Kolonka quotes itself, and nothing is typed.
   // exe: the ssh.exe of the tab that asked, if it is one Kolonka may start; otherwise the usual one.
-  _spawn({ id, name, workspaceId, cwd, shellKey, command, runCommand = true, index, ssh, rerun, deferred, fromRemote, remoteRoot, nameFromServer }) {
+  _spawn({ id, name, workspaceId, cwd, shellKey, command, runCommand = true, index, ssh, rerun, deferred, fromRemote, remoteRoot, nameFromServer, voice = true }) {
     let key; let shell;
     if (ssh) {
       key = 'ssh';
@@ -338,8 +343,8 @@ class Model extends EventEmitter {
     const s = new this.Session({
       id, name, workspaceId, cwd, shellKey: key, command, runCommand: ssh ? false : runCommand,
       ssh: ssh || null, rerun: !!rerun, deferred: !!deferred,
-      fromRemote: !!fromRemote, remoteRoot: remoteRoot || null, nameFromServer: !!nameFromServer,
-      shell, cols: this.lastSize.cols, rows: this.lastSize.rows,
+      fromRemote: !!fromRemote, remoteRoot: remoteRoot || null, nameFromServer: !!nameFromServer, voice: voice !== false,
+      shell, cols: this.lastSize.cols, rows: this.lastSize.rows, waitForSize: !this._sizeKnown,
       scrollback: this.settings.scrollback, env: this.extraEnv, pathPrepend: this.pathPrepend,
     });
     const ws = this.ws(workspaceId);
@@ -358,6 +363,15 @@ class Model extends EventEmitter {
       s.term && s.term.write(`\r\n\x1b[31mFailed to start ${shell.file}: ${e.message}\x1b[0m\r\n`);
     }
     return s;
+  }
+
+  // The window sized a tab's terminal (pty:resize): new tabs open at that size, and tabs that wait for the
+  // first size (the first tab of a first start) start their shell with it now.
+  windowSize(cols, rows) {
+    if (!validSize({ cols, rows })) return;
+    this.lastSize = { cols, rows };
+    this._sizeKnown = true;
+    for (const s of this.sessions.values()) if (s.waitingForSize) s.resize(cols, rows);
   }
 
   defaultShellKey() {
@@ -393,6 +407,9 @@ class Model extends EventEmitter {
       if (!live()) return;
       this.handleRemote(s, msg).catch((e) => this._log('warn', `remote control from ${s.id}: ${e && e.stack || e}`));
     });
+    s.on('ready', ({ by, ms }) => {
+      if (live()) this._log(by === 'prompt' ? 'info' : 'warn', `${s.id}: ${by === 'prompt' ? 'shell prompt' : 'no prompt mark from the shell'} after ${ms} ms, input goes to it`);
+    });
     s.on('exit', (code) => {
       if (!live()) return;
       this.emit('exit', s.id, code);
@@ -403,8 +420,12 @@ class Model extends EventEmitter {
   }
 
   // rerun: run the command again when Kolonka starts. ssh: see _spawn (checked again here).
+  // voice: hold-to-talk in this tab; not given = settings.json → dictation.newTabs.
   // fromRemote / remoteRoot / nameFromServer: set by a remote open (not taken from the HTTP API).
-  createSession({ workspace, name, cwd, shell, command, select = true, after, rerun, ssh } = {}, internal = {}) {
+  createSession({ workspace, name, cwd, shell, command, select = true, after, rerun, ssh, voice } = {}, internal = {}) {
+    this._refuseWhileQuitting();
+    if (voice !== undefined && voice !== null && typeof voice !== 'boolean') throw new ApiError(400, 'voice must be true or false');
+    if (typeof voice !== 'boolean') voice = this.newTabVoice();
     if (ssh !== undefined && ssh !== null) {
       ssh = remote.normalizeSsh(ssh, this._isAllowedSshExe);
       if (!ssh) throw new ApiError(400, 'ssh: { destination, options, cmd } with a valid destination and only -p -l -i -J -4 -6 -o SendEnv=NAME');
@@ -429,13 +450,19 @@ class Model extends EventEmitter {
       // an ssh tab without a name is named after its host (the server usually sends a name)
       id, name: (name || '').trim().slice(0, 80) || (ssh ? ssh.destination.slice(ssh.destination.lastIndexOf('@') + 1).slice(0, 40) : this.autoName(ws, command)),
       workspaceId: ws.id, cwd: dir, shellKey: shell, command, index, ssh, rerun: rerun === true,
-      fromRemote: !!internal.fromRemote, remoteRoot: internal.remoteRoot, nameFromServer: !!internal.nameFromServer,
+      fromRemote: !!internal.fromRemote, remoteRoot: internal.remoteRoot, nameFromServer: !!internal.nameFromServer, voice,
     });
     ws.collapsed = false;
     if (select || !this.activeId) this.activeId = id;
     this.changed();
     this.event('session.created', { session: id, workspace: ws.id });
     return s;
+  }
+
+  // Voice input in a new tab: settings.json → dictation.newTabs (on unless set to false).
+  newTabVoice() {
+    const d = this.settings && this.settings.dictation;
+    return !(d && d.newTabs === false);
   }
 
   autoName(ws, command) {
@@ -446,10 +473,12 @@ class Model extends EventEmitter {
     return `shell ${i}`;
   }
 
-  updateSession(t, { name, status, workspace, index } = {}) {
+  updateSession(t, { name, status, workspace, index, voice } = {}) {
     const s = this.resolveSession(t);
+    if (voice !== undefined && typeof voice !== 'boolean') throw new ApiError(400, 'voice must be true or false');
     if (typeof name === 'string' && name.trim()) s.name = name.trim().slice(0, 80);
     if (status !== undefined) this._setStatus(s, status);
+    if (voice !== undefined) s.voice = voice;
     if (workspace !== undefined || Number.isInteger(index)) {
       const to = workspace !== undefined ? this.resolveWorkspace(workspace) : this.ws(s.workspaceId);
       const from = this.ws(s.workspaceId);
@@ -488,7 +517,7 @@ class Model extends EventEmitter {
     const s = this.resolveSession(t);
     const order = this.orderedSessionIds();
     const idx = order.indexOf(s.id);
-    s.kill();
+    this._kill(s);
     this.sessions.delete(s.id);
     const ws = this.ws(s.workspaceId);
     if (ws) ws.sessionIds = ws.sessionIds.filter((id) => id !== s.id);
@@ -506,16 +535,17 @@ class Model extends EventEmitter {
   }
 
   restartSession(t) {
+    this._refuseWhileQuitting();
     const s = this.resolveSession(t);
     const ws = this.ws(s.workspaceId);
     const index = ws.sessionIds.indexOf(s.id);
-    const { id, name, cwd, shellKey, command, ssh, rerun, fromRemote, remoteRoot, nameFromServer } = s;
-    s.kill();
+    const { id, name, cwd, shellKey, command, ssh, rerun, fromRemote, remoteRoot, nameFromServer, voice } = s;
+    this._kill(s);
     this.sessions.delete(id);
     ws.sessionIds.splice(index, 1);
     this.emit('closed', id);
     // the session's own command (`kolonka new -- npm run dev`) is started again; an ssh tab reconnects
-    this._spawn({ id, name, workspaceId: ws.id, cwd: dirOk(cwd) ? cwd : homeDir, shellKey, command, index, ssh, rerun, fromRemote, remoteRoot, nameFromServer });
+    this._spawn({ id, name, workspaceId: ws.id, cwd: dirOk(cwd) ? cwd : homeDir, shellKey, command, index, ssh, rerun, fromRemote, remoteRoot, nameFromServer, voice });
     this.changed();
     this.event('session.restarted', { session: id });
     return this.sessions.get(id);
@@ -710,8 +740,9 @@ class Model extends EventEmitter {
     else ws = this.ws(s.workspaceId);
     // reconnect at startup only what you trust: a verified request to a host you allowed
     const rerun = trusted && msg.rerun !== false;
+    // voice input as in the tab that asked: a server's tabs are usually all ssh tabs of one kind
     const created = this.createSession({
-      workspace: ws ? ws.id : undefined, name: msg.name, select: msg.select, rerun,
+      workspace: ws ? ws.id : undefined, name: msg.name, select: msg.select, rerun, voice: s.voice !== false,
       ssh: { destination: target.destination, options: target.options, cmd: msg.cmd, exe: target.exe || undefined },
     }, { fromRemote: true, remoteRoot: root, nameFromServer: !!msg.name });
     this._log('info', `remote open from ${s.id}: ${created.id} → ${key}${verified ? '' : ' (unverified, allowed in the dialog)'}`);
@@ -725,6 +756,17 @@ class Model extends EventEmitter {
     if (s.exited) throw new ApiError(409, `session ${s.id} has exited`);
     s.write(text);
     return s;
+  }
+
+  // type for the API: resolves once the input has reached the shell. A tab that is still starting holds it
+  // until its shell has drawn the first prompt (see Session.send), so the seq returned here, the last output
+  // before the input, makes `wait --since` / `run --wait` see the echo of the command as the first line.
+  async send(t, text) {
+    const s = this.resolveSession(t);
+    if (s.exited) throw new ApiError(409, `session ${s.id} has exited`);
+    const seq = await s.send(text);
+    if (typeof seq !== 'number') throw new ApiError(409, `session ${s.id} exited or was closed before the input reached it`);
+    return { session: s, seq };
   }
 
   // Wait for: a regex in new output / on screen, silence, or process exit.
@@ -832,10 +874,32 @@ class Model extends EventEmitter {
   shutdown() {
     this.saveNow();
     this._shutDown = true;
-    for (const s of this.sessions.values()) s.kill();
+    for (const s of this.sessions.values()) this._kill(s);
+  }
+
+  // After shutdown Kolonka is quitting: a shell started now would not be killed and would keep the
+  // process from closing cleanly
+  _refuseWhileQuitting() {
+    if (this._shutDown) throw new ApiError(503, 'Kolonka is quitting');
+  }
+
+  _kill(s) {
+    s.kill();
+    if (typeof s.closed !== 'function') return;
+    this._closing.add(s);
+    s.closed().then(() => this._closing.delete(s));
+  }
+
+  // Resolves with true once every shell killed so far has closed for good, or with false after ms. Quit
+  // waits for this: an Electron process that exits while node-pty is still closing a shell can crash.
+  whenClosed(ms) {
+    return Promise.all([...this._closing].map((s) => s.closed(ms))).then((r) => r.every(Boolean));
   }
 }
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// a terminal size worth remembering (a hidden or collapsed window reports tiny ones)
+function validSize(z) { return !!z && Number.isInteger(z.cols) && Number.isInteger(z.rows) && z.cols > 10 && z.rows > 3; }
 
 module.exports = { Model, ApiError, STATUSES };

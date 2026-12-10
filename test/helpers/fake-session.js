@@ -20,6 +20,7 @@ class FakeSession extends EventEmitter {
     this.fromRemote = !!opts.fromRemote;
     this.remoteRoot = opts.remoteRoot || null;
     this.nameFromServer = !!opts.nameFromServer;
+    this.voice = opts.voice !== false;
     this.deferred = false;
     this.token = 'token-' + opts.id + '-' + Math.random().toString(36).slice(2);
     this.pid = FakeSession.nextPid++;
@@ -38,6 +39,7 @@ class FakeSession extends EventEmitter {
     this.screen = '';
     this.written = [];
     this.killed = false;
+    this._closedP = new Promise((r) => { this._closedResolve = r; }); // settled by emitClosed()
     this.failStart = FakeSession.failNextStart;
     FakeSession.failNextStart = false;
   }
@@ -48,6 +50,7 @@ class FakeSession extends EventEmitter {
     if (this.opts.deferred) { this.deferred = true; this.exited = true; }
   }
   write(data) { if (!this.exited) this.written.push(data); }
+  send(data) { const seq = this.seq; this.write(data); return Promise.resolve(this.exited ? null : seq); }
   kill() { this.killed = true; this.exited = true; this.emit('killed'); }
 
   // test helpers: output from the "process"
@@ -58,6 +61,13 @@ class FakeSession extends EventEmitter {
     this.emit('data', data, this.seq);
   }
   emitExit(code) { this.exited = true; this.exitCode = code; this.emit('exit', code); }
+  // the pty has closed for good (node-pty's exit after kill); closed(ms) mirrors Session.closed
+  emitClosed() { this._closedResolve(); }
+  closed(ms) {
+    const done = this._closedP.then(() => true);
+    if (ms == null) return done;
+    return Promise.race([done, new Promise((r) => setTimeout(() => r(false), ms))]);
+  }
 
   outputSince(seq) { return this.output.since(seq); }
   async text() { return this.screen; }
@@ -67,7 +77,7 @@ class FakeSession extends EventEmitter {
       id: this.id, name: this.name, workspace: this.workspaceId, cwd: this.cwd, shell: this.shellKey,
       status: this.status, unread: this.unread, exited: this.exited, exitCode: this.exitCode,
       command: this.command, seq: this.seq,
-      remote: this.ssh ? { host: this.ssh.destination, cmd: this.ssh.cmd } : null, rerun: this.rerun, deferred: this.deferred,
+      remote: this.ssh ? { host: this.ssh.destination, cmd: this.ssh.cmd } : null, rerun: this.rerun, voice: this.voice, deferred: this.deferred,
     };
   }
 }

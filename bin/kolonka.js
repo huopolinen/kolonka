@@ -32,7 +32,7 @@ run and type refuse a command that contains their own options (-t --enter --wait
 
 Sessions
   new [--ws W] [--name N] [--cwd DIR] [--shell bash|pwsh|powershell|cmd]
-      [--after T] [--no-select] [--rerun] [COMMAND...]
+      [--after T] [--no-select] [--rerun] [--voice on|off] [COMMAND...]
                                     create, prints the id; Restart runs COMMAND again,
                                     --rerun also runs it when Kolonka starts
   select [-t T]                     switch to it
@@ -42,6 +42,7 @@ Sessions
   restart [-t T]                    restart the shell
   info [-t T]                       session details as JSON
   status [idle|active|blocked|done] [-t T] [--quiet]   status glyph (no argument: print it)
+  voice [on|off] [-t T]             hold-to-talk voice input in this tab (no argument: print it)
 
 Input and output
   type [-t T] [--enter] TEXT...     type text (\\n → Enter)
@@ -80,6 +81,13 @@ Remote control over ssh (README: "Remote control over SSH")
 `;
 
 function die(msg, code = 1) { process.stderr.write('kolonka: ' + msg + '\n'); process.exit(code); }
+// on / off (also true / false, 1 / 0) as a boolean for the API
+function onOff(v) {
+  const k = String(v).toLowerCase();
+  if (['on', 'true', '1', 'yes'].includes(k)) return true;
+  if (['off', 'false', '0', 'no'].includes(k)) return false;
+  return die('expected on or off, got: ' + v);
+}
 
 // Commands whose arguments are a command line or text to type: once their first argument starts,
 // everything after it is taken as is, so `kolonka run grep -h x` types `grep -h x`.
@@ -249,6 +257,7 @@ async function main() {
     }
     case 'new': {
       const body = { workspace: opt.ws, name: opt.name, cwd: opt.cwd ? path.resolve(opt.cwd) : undefined, shell: opt.shell, select: !opt['no-select'], after: opt.after, rerun: opt.rerun ? true : undefined };
+      if (opt.voice !== undefined) body.voice = onOff(opt.voice);
       if (words.length) body.command = words.join(' ');
       const r = await request('POST', '/api/sessions', body);
       return process.stdout.write(r.id + '\n');
@@ -264,6 +273,10 @@ async function main() {
     case 'close': case 'rm': await request('DELETE', `/api/sessions/${tgt(opt)}`); return;
     case 'restart': await request('POST', `/api/sessions/${tgt(opt)}/restart`); return;
     case 'info': return json(await request('GET', `/api/sessions/${tgt(opt)}`));
+    case 'voice': {
+      if (!pos[0]) { const s = await request('GET', `/api/sessions/${tgt(opt)}`); return process.stdout.write((s.voice === false ? 'off' : 'on') + '\n'); }
+      await request('PATCH', `/api/sessions/${tgt(opt)}`, { voice: onOff(pos[0]) }); return;
+    }
     case 'status': {
       if (opt.quiet && !opt.target && !process.env.KOLONKA_SESSION) return; // hook outside Kolonka: stay silent
       if (!pos[0]) { const s = await request('GET', `/api/sessions/${tgt(opt)}`); return process.stdout.write(s.status + '\n'); }

@@ -90,12 +90,14 @@ The download is checked against the SHA-512 hash in the release's `latest.yml` b
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgDn</kbd>/<kbd>PgUp</kbd> | Move session down / up |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Find in scrollback |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Toggle sidebar |
-| hold <kbd>Space</kbd> | Voice input |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> (with a selection) · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy |
-| <kbd>Ctrl</kbd>+<kbd>V</kbd> · right click | Paste |
+| hold <kbd>Space</kbd> (or the key picked in ⚙) | Voice input |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> (with a selection) · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> · <kbd>Ctrl</kbd>+<kbd>Insert</kbd> · <kbd>Cmd</kbd>+<kbd>C</kbd> | Copy |
+| <kbd>Ctrl</kbd>+<kbd>V</kbd> · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> · <kbd>Shift</kbd>+<kbd>Insert</kbd> · <kbd>Cmd</kbd>+<kbd>V</kbd> · right click | Paste |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | Font size |
 
 Middle-click a row to close it; right-click a row or a workspace for its menu; double-click to rename.
+
+Copy and paste work on any keyboard layout (Russian included), by the physical key. <kbd>Cmd</kbd> on a Mac keyboard arrives in Windows as the Windows key: <kbd>Cmd</kbd>+<kbd>C</kbd> / <kbd>Cmd</kbd>+<kbd>V</kbd> work when Windows passes them on, but Windows keeps <kbd>Win</kbd>+<kbd>V</kbd> for its clipboard history, so with a Mac keyboard plugged straight into Windows use <kbd>Ctrl</kbd>+<kbd>V</kbd> (remote desktop apps on a Mac usually send <kbd>Cmd</kbd>+<kbd>V</kbd> as <kbd>Ctrl</kbd>+<kbd>V</kbd> already). An image in the clipboard is not pasted as text; in Claude Code paste it with <kbd>Alt</kbd>+<kbd>V</kbd>.
 
 ## Voice input
 
@@ -104,6 +106,10 @@ Hold <kbd>Space</kbd> in a terminal for ~0.3 s. A *Listening* pill appears; spea
 On first use Kolonka offers to download whisper.cpp and the `large-v3-turbo` model into `%LOCALAPPDATA%\Kolonka\whisper` — about 1.3 GB with an NVIDIA GPU (CUDA), 0.6 GB CPU-only. Every file is pinned to a fixed whisper.cpp release and model revision and checked against its SHA-256 before use. After that it works offline. The local speech server listens on 127.0.0.1 under a random path known only to Kolonka. The model is unloaded after 10 idle minutes. On an RTX 4060 a sentence takes about 0.3 s.
 
 Prefer the cloud? Set `"engine": "openai"` or `"groq"` and an `apiKey` (see [Configuration](#configuration)).
+
+**The key.** ⚙ → *Voice input* → *Key*, then press the key: <kbd>Space</kbd>, right <kbd>Ctrl</kbd>, right <kbd>Alt</kbd>, right <kbd>Shift</kbd>, the Menu key, <kbd>Pause</kbd>, <kbd>Scroll Lock</kbd> or <kbd>F1</kbd>–<kbd>F24</kbd>. It is saved to `settings.json` (`dictation.key`, comments in the file stay) and works at once.
+
+**Per tab.** Right-click a tab → *Voice input in this tab*, or the command palette. A tab with voice input off shows a crossed-out microphone on its row and in the header, and there the key does its normal job — handy for tabs that run Claude Code with its own voice mode on the same Space, while ssh tabs keep Kolonka's. The choice is saved with the tab and survives restarts. ⚙ → *Voice input* → *On in new tabs* (`dictation.newTabs`) sets it for new tabs; *New session next to it* and a tab opened by a server over ssh take it from the tab they come from; `kolonka new --voice off`, `kolonka voice on|off [-t T]` and `PATCH /api/sessions/:s {"voice": false}` set it from scripts. *Voice input: turn off everywhere* in the palette still turns it off in all tabs of this window.
 
 ## Scripting
 
@@ -129,6 +135,8 @@ Options go before the command for `new`, `type` and `run`: from the first word o
 
 `wait` matches a regex against **new** output since the call (or the visible screen with `--screen`), waits for `--idle MS` of silence, or for `--exit`. Exit code 2 means timeout; `--timeout 0` waits without a limit.
 
+A tab that is still starting takes input once its shell (Git Bash, PowerShell, cmd) has drawn its first prompt, at most 8 seconds after it started: `type`, `run` and `keys` answer when the shell has the input, so a script can type into a tab right after `kolonka new` or right after Kolonka starts.
+
 Two things to know when you wait for the output of a command you have just typed:
 
 - **Output can arrive before `wait` starts.** A fast command may print its result between `kolonka run` and `kolonka wait`. Use `run --wait RE` (one call), or take the position from `type`/`run`/`keys --json` (`{"seq": N}`) and pass it as `wait --since N`: output after that position is searched too.
@@ -147,8 +155,8 @@ While Kolonka runs, `%APPDATA%\Kolonka\control.json` holds `{ url, port, token }
 | POST | `/api/sessions` | `{workspace, name, cwd, shell, command, select, after, rerun}` |
 | GET · PATCH · DELETE | `/api/sessions/:t` | PATCH `{name, status, workspace, index}` |
 | POST | `/api/sessions/:t/select` · `/restart` | |
-| POST | `/api/sessions/:t/type` | `{text, enter}` → `{seq}` |
-| POST | `/api/sessions/:t/keys` | `{keys: ["ctrl+c", "enter"]}` → `{seq}` |
+| POST | `/api/sessions/:t/type` | `{text, enter}` → `{seq}`, once the input has reached the shell (409 if the tab exits first) |
+| POST | `/api/sessions/:t/keys` | `{keys: ["ctrl+c", "enter"]}` → `{seq}`, the same |
 | GET | `/api/sessions/:t/text` | `?lines=N&all=1` |
 | POST | `/api/sessions/:t/wait` | `{pattern, screen, idle, exit, since, skipEcho, timeout}`; `since`: a `seq` from type/keys (the last ~256 KB of output are kept); `timeout`: ms, default 30000, `0` = no limit; a wait ends when the client disconnects |
 | GET | `/api/sessions/:t/stream` | SSE, raw output; ends when the session is closed |
@@ -326,6 +334,7 @@ printf '\033Ptmux;\033\033]7711;status;state=blocked\007\033\\' > /dev/tty
     "language": "auto",                   // auto | en | ru | de …
     "device": "",                         // part of a microphone name; empty = Windows default
     "autoEnter": false,
+    "newTabs": true,                      // voice input in new tabs; each tab can turn it off
     "prompt": "Claude Code, git, npm, SSH …",   // vocabulary hint for the recognizer
     "local": { "build": "auto", "model": "large-v3-turbo-q5_0", "idleMinutes": 10 },
     "openai": { "apiKey": "", "model": "gpt-4o-mini-transcribe" },
